@@ -185,6 +185,9 @@ mod macos {
     /// Focus the Ghostty terminal with this exact scripting `id` and bring
     /// Ghostty forward. `id` is a Ghostty-issued GUID, safe to splice.
     fn focus_ghostty_id(id: &str) -> bool {
+        if !crate::util::app_running(crate::util::GHOSTTY_EXE) {
+            return false;
+        }
         // Only Ghostty's own id alphabet (GUID) — refuse anything that could
         // break out of the AppleScript literal.
         if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
@@ -213,6 +216,9 @@ return "0""#
     /// matches — so a plain shell tab in the same dir doesn't win; fall back to
     /// the first terminal in `cwd` when no title matches.
     fn focus_ghostty(cwd: &str, title: Option<&str>) -> bool {
+        if !crate::util::app_running(crate::util::GHOSTTY_EXE) {
+            return false;
+        }
         let esc = |s: &str| s.replace('\\', "\\\\").replace('"', "\\\"");
         let cwd = esc(cwd);
         // `missing value` is AppleScript's null; an empty title literal never
@@ -320,11 +326,13 @@ return "0""#
             ppid.insert(p.pid, p.ppid);
             cmd.insert(p.pid, p.command.as_str());
         }
-        const GHOSTTY_EXE: &str = "Ghostty.app/Contents/MacOS/ghostty";
         for start in tty_pids {
             let mut cur = start;
             for _ in 0..12 {
-                if cmd.get(&cur).is_some_and(|c| c.contains(GHOSTTY_EXE)) {
+                if cmd
+                    .get(&cur)
+                    .is_some_and(|c| c.contains(crate::util::GHOSTTY_EXE))
+                {
                     return true;
                 }
                 match ppid.get(&cur) {
@@ -339,6 +347,9 @@ return "0""#
     /// Every Ghostty terminal as `(id, name)`, for capturing titles before the
     /// handshake.
     fn ghostty_terminals() -> Vec<(String, String)> {
+        if !crate::util::app_running(crate::util::GHOSTTY_EXE) {
+            return Vec::new();
+        }
         let script = r#"tell application "Ghostty"
   set out to ""
   repeat with w in windows
@@ -364,6 +375,9 @@ end tell"#;
     /// Focus (and bring forward) the Ghostty terminal whose title is `name`,
     /// returning its id. `name` is our ASCII sentinel, safe to splice.
     fn focus_terminal_named(name: &str) -> Option<String> {
+        if !crate::util::app_running(crate::util::GHOSTTY_EXE) {
+            return None;
+        }
         let script = format!(
             r#"tell application "Ghostty"
   repeat with w in windows
@@ -407,6 +421,9 @@ return """#
 
     /// Select the iTerm2 session with this GUID and bring iTerm2 forward.
     fn focus_iterm2(session_id: &str) -> bool {
+        if !crate::util::app_running(crate::util::ITERM2_EXE) {
+            return false;
+        }
         let script = format!(
             r#"tell application "iTerm2"
   repeat with w in windows
@@ -432,6 +449,9 @@ return "0""#
     /// tty-keyed counterpart of [`focus_iterm2`], used for tmux jumps where we
     /// have the client's tty rather than a per-session GUID.
     fn focus_iterm2_tty(tty: &str) -> bool {
+        if !crate::util::app_running(crate::util::ITERM2_EXE) {
+            return false;
+        }
         let script = format!(
             r#"tell application "iTerm2"
   repeat with w in windows
@@ -456,6 +476,9 @@ return "0""#
     /// Select the Terminal.app tab on this tty and bring its window to the
     /// front. `tty` is a `/dev/ttysNNN` path.
     fn focus_terminal_app(tty: &str) -> bool {
+        if !crate::util::app_running(crate::util::TERMINAL_APP_EXE) {
+            return false;
+        }
         let script = format!(
             r#"tell application "Terminal"
   repeat with w in windows
@@ -475,6 +498,8 @@ return "0""#
     }
 
     /// Run an AppleScript and report whether it returned our "found" sentinel.
+    /// Callers must first gate on [`crate::util::app_running`]: scripting an
+    /// app that isn't running launches it with our environment.
     fn run_osascript(script: &str) -> bool {
         match Command::new("osascript").arg("-e").arg(script).output() {
             Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).trim() == "1",

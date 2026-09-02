@@ -426,7 +426,7 @@ impl Daemon {
                     // Ghostty isn't scriptable yet or the Automation grant is
                     // missing. We keep retrying quietly on later ticks.
                     self.log.write(&format!(
-                        "could not map ghostty surface {} (Automation not granted, or Ghostty not scriptable?)",
+                        "could not map ghostty surface {} (Ghostty not running, Automation not granted, or not scriptable?)",
                         ps.pane_tty
                     ));
                 }
@@ -722,6 +722,11 @@ fn run_osascript_line(script: &str) -> Option<String> {
 /// only to spot our sentinel during the handshake).
 #[cfg(target_os = "macos")]
 fn ghostty_terminals() -> Vec<(String, String)> {
+    // Never script Ghostty when it isn't running: `tell application` would
+    // launch it with the daemon's (hook-inherited) environment.
+    if !util::app_running(util::GHOSTTY_EXE) {
+        return Vec::new();
+    }
     let script = r#"tell application "Ghostty"
   set out to ""
   repeat with w in windows

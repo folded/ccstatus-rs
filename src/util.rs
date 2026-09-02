@@ -121,6 +121,35 @@ pub fn ps_snapshot() -> Vec<ProcInfo> {
         .collect()
 }
 
+/// Bundle-executable fragments identifying the macOS emulators we script.
+/// Matched against a full `ps` command line, so a shell named `ghostty` or a
+/// `Terminal` in some other path can't spoof them.
+#[cfg(target_os = "macos")]
+pub const GHOSTTY_EXE: &str = "Ghostty.app/Contents/MacOS/ghostty";
+#[cfg(target_os = "macos")]
+pub const ITERM2_EXE: &str = "iTerm.app/Contents/MacOS/iTerm2";
+#[cfg(target_os = "macos")]
+pub const TERMINAL_APP_EXE: &str = "Terminal.app/Contents/MacOS/Terminal";
+
+/// IO: whether an app whose executable path contains `exe_fragment` is alive.
+/// **Gate every AppleScript `tell application` on this.** Scripting an app
+/// that isn't running makes LaunchServices launch it — and the launched app
+/// inherits *our* environment, so when we run as a Claude Code hook, every
+/// shell the emulator opens afterwards carries `CLAUDE_CODE_CHILD_SESSION`
+/// and the hook's `PATH`, and any `claude` started there thinks it's nested.
+#[cfg(target_os = "macos")]
+pub fn app_running(exe_fragment: &str) -> bool {
+    any_running(&ps_snapshot(), exe_fragment)
+}
+
+/// Pure half of [`app_running`]: a non-zombie process whose command line
+/// contains `exe_fragment`.
+pub fn any_running(procs: &[ProcInfo], exe_fragment: &str) -> bool {
+    procs
+        .iter()
+        .any(|p| !p.state.starts_with('Z') && p.command.contains(exe_fragment))
+}
+
 /// Pure: which of `claude_pids` host a live background Bash task — a session
 /// process with a descendant carrying the [`BG_WRAPPER_MARKER`].
 pub fn background_task_pids(procs: &[ProcInfo], claude_pids: &HashSet<u32>) -> HashSet<u32> {
@@ -339,6 +368,28 @@ mod tests {
             state: state.into(),
             command: command.into(),
         }
+    }
+
+    #[test]
+    fn any_running_matches_live_bundle_executables_only() {
+        use super::any_running;
+        let procs = vec![
+            proc(1, 0, "S", "/sbin/launchd"),
+            proc(
+                41416,
+                1,
+                "S",
+                "/Applications/Ghostty.app/Contents/MacOS/ghostty",
+            ),
+            proc(500, 1, "Z", "/Applications/iTerm.app/Contents/MacOS/iTerm2"),
+            proc(600, 1, "S", "/bin/zsh -c ghostty"),
+        ];
+        assert!(any_running(&procs, "Ghostty.app/Contents/MacOS/ghostty"));
+        // A zombie doesn't count as running.
+        assert!(!any_running(&procs, "iTerm.app/Contents/MacOS/iTerm2"));
+        // A shell merely mentioning the name isn't the app.
+        assert!(!any_running(&procs, "Terminal.app/Contents/MacOS/Terminal"));
+        assert!(!any_running(&[], "Ghostty.app/Contents/MacOS/ghostty"));
     }
 
     #[test]
