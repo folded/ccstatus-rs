@@ -474,6 +474,14 @@ impl Handler {
         let Some(pane) = self.focused_pane.as_deref() else {
             return;
         };
+        // tmux's focused pane is only "viewed" if this client is what's on
+        // screen. tmux's own client focus flag isn't reliable for that (Ghostty
+        // leaves it set while another window is frontmost), but the
+        // direct-terminal daemon knows when a Claude in a plain terminal tab is
+        // in front — defer to it then.
+        if state::direct_surface_viewed() {
+            return;
+        }
         if !self.panes.contains(pane) {
             return;
         }

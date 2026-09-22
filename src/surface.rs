@@ -556,6 +556,10 @@ impl Daemon {
             },
         };
 
+        // Tell the tmux handlers whether a direct surface is what's on screen,
+        // so they don't keep stamping tmux's "focused" pane as viewed meanwhile.
+        state::publish_direct_view(matches!(view, Viewed::Surface(_)));
+
         if view != self.prev_view {
             self.log.write(&format!("view -> {}", view.label()));
             self.prev_view = view;

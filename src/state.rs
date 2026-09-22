@@ -6,6 +6,7 @@
 //! ```text
 //! pane/<server_id>/<TMUX_PANE>.json    written by registrar mode
 //! session/<session_id>.json            written by hook mode
+//! direct-view                          beacon from the direct-terminal daemon
 //! ```
 //!
 //! `<server_id>` is an 8-char hash of the tmux socket path so pane ids
@@ -20,7 +21,9 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
+use std::fs;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -244,6 +247,43 @@ pub fn stamp_view(session_id: &str) {
         s.last_view_ts = Some(crate::util::now_unix());
         let _ = write_session(session_id, &s);
     }
+}
+
+/// How long the direct-view beacon stays trusted: the surface daemon rewrites
+/// it every poll (1 s frontmost, 3 s backgrounded), so a beacon older than this
+/// means the daemon is gone and the tmux handler falls back to its own view.
+const DIRECT_VIEW_TTL: Duration = Duration::from_secs(8);
+
+fn direct_view_path() -> PathBuf {
+    cache::cache_dir().join("direct-view")
+}
+
+/// Written by the direct-terminal daemon each poll: whether the frontmost
+/// emulator's focused tab is one of its Claude surfaces. The tmux handler reads
+/// it (see [`direct_surface_viewed`]) so a tmux pane that tmux still calls
+/// "focused" isn't stamped as viewed while you're actually looking at a Claude
+/// in a plain terminal window — which would pin it to the top of `top`'s
+/// recency order.
+pub fn publish_direct_view(viewed: bool) {
+    let path = direct_view_path();
+    let want = if viewed { "1" } else { "0" };
+    match fs::read_to_string(&path) {
+        Ok(cur) if cur == want => {
+            let _ = cache::touch(&path);
+        }
+        _ => {
+            let _ = cache::write_atomic(&path, want);
+        }
+    }
+}
+
+/// Whether a direct-terminal Claude surface is provably on screen right now:
+/// the beacon is fresh and set. Absent or stale reads as `false` (no daemon
+/// to defer to), so tmux-only setups behave as before.
+pub fn direct_surface_viewed() -> bool {
+    let path = direct_view_path();
+    cache::is_fresh(&path, DIRECT_VIEW_TTL)
+        && fs::read_to_string(&path).is_ok_and(|s| s.trim() == "1")
 }
 
 pub fn remove_pane(server_id: &str, pane_id: &str) {
