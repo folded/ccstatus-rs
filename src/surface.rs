@@ -375,6 +375,9 @@ impl Daemon {
         self.stamp_views(&states, front);
 
         let mut live = HashSet::new();
+        // Ptys of live surfaces: the Ghostty id cache and miss set are keyed by
+        // pty, not surface id, so they must be pruned against this set.
+        let mut live_ptys = HashSet::new();
         for (id, ps) in &states {
             if !pid_alive(ps.claude_pid) {
                 state::remove_pane(SURFACE_SERVER_ID, id);
@@ -384,6 +387,7 @@ impl Daemon {
                     .write(&format!("surface {} pruned (Claude exited)", ps.pane_tty));
                 continue; // its pty is closing anyway; nothing to restore
             }
+            live_ptys.insert(ps.pane_tty.clone());
             // First sight of this surface (tracked via `prev_attn`, which is
             // written for every live surface at the end of the loop — unlike
             // `applied`, which is only populated when we actually stamp a title).
@@ -495,8 +499,8 @@ impl Daemon {
         // session re-notifies rather than being suppressed by a stale `true`.
         self.prev_attn.retain(|id, _| live.contains(id));
         // Drop cached ids for gone surfaces (a returning pty re-handshakes).
-        self.ghostty_ids.retain(|pty, _| live.contains(pty));
-        self.ghostty_missed.retain(|pty| live.contains(pty));
+        self.ghostty_ids.retain(|pty, _| live_ptys.contains(pty));
+        self.ghostty_missed.retain(|pty| live_ptys.contains(pty));
 
         live
     }
