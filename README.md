@@ -75,6 +75,9 @@ ccstatus top [--lru]  Interactive table of every live Claude session, with
                       refreshes, q quits. --lru orders by most-recently-seen
                       (tab-switcher) instead of by urgency.
                       "htop for Claude sessions."
+ccstatus pop          Open `top` in a new window of the running Ghostty (macOS)
+                      and close it again when `top` quits. Bind it to a global
+                      hotkey for a fleet popup.
 ccstatus log          Follow the backend daemon logs live (tmux handlers and
                       the direct-terminal daemon), merged and tagged by
                       source.
@@ -85,6 +88,15 @@ running directly in a terminal it raises that emulator's OS window (macOS
 iTerm2/Terminal out of the box; Linux X11 via `wmctrl`/`xdotool`, with a
 `jump.linux` config hook for Wayland or other setups — see
 [`examples/README.md`](examples/README.md)).
+
+`ccstatus pop` is the hotkey form of `top` for Ghostty users. Ghostty has no
+keybind that runs a command, so `pop` asks the running Ghostty (via its
+AppleScript dictionary) for a new window running `ccstatus top`, then closes
+that window when `top` exits. Wire it to a key with a Shortcuts.app shortcut:
+add a "Run Shell Script" action containing the full path to `ccstatus` plus
+`pop`, then in the shortcut's details enable "Use as Quick Action" and set
+"Run with: keyboard shortcut". The first run prompts once to let Shortcuts
+control Ghostty. Ghostty must already be running.
 
 Environment variables (overridden by CLI flags):
 
