@@ -435,16 +435,10 @@ fn session_row<'a>(
     dir_w: usize,
     show_note: bool,
 ) -> Row<'a> {
-    // A worktree shows its compact `⎇ repo/leaf` label (the parent repo is lost
-    // if we elide the raw `.claude/worktrees/…` path from the head); a normal
-    // checkout keeps its full path, elided from the head to keep the useful tail.
-    let raw = v.cwd.as_deref().unwrap_or("");
-    let dir_text = if crate::util::worktree_of(raw).is_some() {
-        elide_left(&crate::util::dir_label(raw), dir_w)
-    } else {
-        elide_left(raw, dir_w)
-    };
-    let dir = Span::styled(dir_text, Style::default().fg(C_CYAN));
+    let dir = Span::styled(
+        elide_right(&dir_cell(v.cwd.as_deref().unwrap_or("")), dir_w),
+        Style::default().fg(C_CYAN),
+    );
     // Finished while you weren't looking floats up with a flag, the same ⚑ cue
     // as NeedsInput — the word (waiting/idle) says why it's flagged.
     let activity = if v.attention {
@@ -499,19 +493,37 @@ fn session_row<'a>(
     Row::new(cells)
 }
 
-/// Truncate `s` to `width` columns keeping its *right* end — for a path that's
-/// the last component, which identifies a session far better than its shared
-/// prefix — eliding the head with `…`. Char-based, which is fine for paths.
-fn elide_left(s: &str, width: usize) -> String {
+/// The session's name cell: the last path component with a trailing `/` (the
+/// `ls -F` directory marker — the parent path adds nothing you'd choose a
+/// session by), or the compact `⎇ repo/leaf` label for a Claude Code worktree,
+/// where the parent repo *is* the distinguishing part.
+fn dir_cell(cwd: &str) -> String {
+    if cwd.is_empty() {
+        return "-".into();
+    }
+    if crate::util::worktree_of(cwd).is_some() {
+        return crate::util::dir_label(cwd);
+    }
+    let base = crate::util::dir_basename(cwd);
+    if base.is_empty() {
+        "/".into()
+    } else {
+        format!("{base}/")
+    }
+}
+
+/// Truncate `s` to `width` columns keeping its *left* end, eliding the tail
+/// with `…`. Char-based, which is fine for names. Does not preserve a trailing
+/// `/` marker: a clipped name is visibly clipped either way.
+fn elide_right(s: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
-    let n = s.chars().count();
-    if n <= width {
+    if s.chars().count() <= width {
         return s.to_string();
     }
-    let tail: String = s.chars().skip(n - (width - 1)).collect();
-    format!("…{tail}")
+    let head: String = s.chars().take(width - 1).collect();
+    format!("{head}…")
 }
 
 fn human_age(secs: i64) -> String {
@@ -572,10 +584,10 @@ mod tests {
 
     /// Render one frame to ratatui's test backend and read the cells back as
     /// text: confirms the header, the row, and the not-in-tmux note all land,
-    /// and that a long cwd is elided from the *head* (keeping the useful tail)
-    /// rather than clipped from the tail or overrunning the table width.
+    /// and that a worktree shows its `⎇ repo/leaf` label — clipped from the
+    /// tail if the column is narrow — never the raw path.
     #[test]
-    fn renders_header_row_and_elides_cwd_head() {
+    fn renders_header_row_and_worktree_label() {
         use ratatui::backend::TestBackend;
 
         let long = "/Users/tjs/populationgenomics/metamist/.claude/worktrees/some-very-long-branch";
@@ -602,14 +614,13 @@ mod tests {
         assert!(text.contains("▶"), "selection marker missing:\n{text}");
         assert!(text.contains("waiting"), "activity missing:\n{text}");
         assert!(text.contains("(not in tmux)"), "note missing:\n{text}");
-        // The head is elided and the tail (last component) is preserved; the
-        // shared prefix is gone.
-        assert!(text.contains('…'), "cwd not elided:\n{text}");
-        assert!(text.contains("branch"), "cwd tail missing:\n{text}");
+        // Worktree label, head kept, tail elided (the column is 11 cells here).
         assert!(
-            !text.contains("Users"),
-            "cwd prefix should be elided:\n{text}"
+            text.contains("⎇ metamist"),
+            "worktree label missing:\n{text}"
         );
+        assert!(text.contains('…'), "label not elided:\n{text}");
+        assert!(!text.contains("Users"), "raw path should not show:\n{text}");
         // No physical line exceeds the 80-col terminal.
         for l in &lines {
             assert!(l.chars().count() <= 80, "line over width: {l:?}");
@@ -642,17 +653,37 @@ mod tests {
         let row: String = (0..buf.area.width)
             .map(|x| buf[(x, 2)].symbol().to_string())
             .collect();
-        assert!(row.contains(path), "path should fit in full:\n{row}");
+        // Only the last component, marked as a directory; the parent path is
+        // noise when picking a session.
+        assert!(
+            row.starts_with("long-project-name/ "),
+            "name cell wrong:\n{row}"
+        );
+        assert!(
+            !row.contains("Users"),
+            "parent path should not show:\n{row}"
+        );
         assert_eq!(dir_width(80, 9, 0), 80 - (9 + 9 + 8 + 10) - 4 - 2 - 1);
         assert_eq!(dir_width(80, 22, 13), 10); // the old fixed layout
     }
 
     #[test]
-    fn elide_left_keeps_the_tail() {
-        assert_eq!(elide_left("/a/b/short", 20), "/a/b/short");
-        assert_eq!(elide_left("/very/long/path/to/proj", 10), "…h/to/proj");
-        assert_eq!(elide_left("anything", 0), "");
-        // The result never exceeds the requested width.
-        assert!(elide_left("/very/long/path/to/proj", 10).chars().count() <= 10);
+    fn dir_cell_marks_dirs_and_keeps_worktree_label() {
+        assert_eq!(dir_cell("/Users/tjs/repo/hgvs-rs"), "hgvs-rs/");
+        assert_eq!(dir_cell("/Users/tjs/repo/hgvs-rs/"), "hgvs-rs/");
+        assert_eq!(
+            dir_cell("/Users/tjs/repo/themis/.claude/worktrees/logo"),
+            "⎇ themis/logo"
+        );
+        assert_eq!(dir_cell(""), "-");
+        assert_eq!(dir_cell("/"), "/");
+    }
+
+    #[test]
+    fn elide_right_keeps_the_head() {
+        assert_eq!(elide_right("short/", 20), "short/");
+        assert_eq!(elide_right("a-long-project-name/", 10), "a-long-pr…");
+        assert_eq!(elide_right("anything", 0), "");
+        assert!(elide_right("a-long-project-name/", 10).chars().count() <= 10);
     }
 }
