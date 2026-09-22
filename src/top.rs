@@ -106,6 +106,7 @@ fn run_inner(lru: bool) -> io::Result<()> {
 }
 
 fn event_loop(terminal: &mut Term, lru: bool) -> io::Result<()> {
+    let mut lru = lru;
     let my_server = tmux::server_id();
     let mut views = collect(lru);
     let mut state = TableState::default();
@@ -132,6 +133,20 @@ fn event_loop(terminal: &mut Term, lru: bool) -> io::Result<()> {
                     views = collect(lru);
                     last_refresh = Instant::now();
                     reclamp(&mut state, &views);
+                }
+                KeyCode::Char('s') => {
+                    // Flip triage <-> recent, keeping the selected *session*.
+                    lru = !lru;
+                    let keep = state
+                        .selected()
+                        .and_then(|i| views.get(i))
+                        .map(|v| v.claude_session.clone());
+                    views = collect(lru);
+                    last_refresh = Instant::now();
+                    match keep.and_then(|k| views.iter().position(|v| v.claude_session == k)) {
+                        Some(i) => state.select(Some(i)),
+                        None => reclamp(&mut state, &views),
+                    }
                 }
                 KeyCode::Enter => {
                     if let Some(v) = state.selected().and_then(|i| views.get(i))
@@ -234,7 +249,7 @@ fn ui(
     let order = if lru { "recent" } else { "triage" };
     f.render_widget(
         Paragraph::new(Line::styled(
-            format!("j/k or ↑/↓ move · Enter jump · r refresh · q quit · sort: {order}"),
+            format!("j/k or ↑/↓ move · Enter jump · s sort · r refresh · q quit · sort: {order}"),
             dim(),
         )),
         footer,

@@ -103,7 +103,9 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> ParseOutcome {
                 return ParseOutcome::Top { lru };
             }
             "pop" => {
-                let lru = iter.any(|a| a == "--lru");
+                // A hotkey popup is a tab switcher, so it orders by recency unless
+                // asked for the triage order (`--lru` is accepted as the default).
+                let lru = !iter.any(|a| a == "--triage");
                 return ParseOutcome::Pop { lru };
             }
             "--pop-close" => {
@@ -159,12 +161,14 @@ Options:
   --no-updates      Disable update check (default)
   top [--lru]       Interactive table of every live Claude session, with
                     jump-to-session (Enter). Quit with q. --lru orders by
-                    most-recently-seen (tab-switcher) instead of by urgency.
+                    most-recently-seen (tab-switcher) instead of by urgency;
+                    s flips the order while running.
   log               Follow the backend daemon logs live (tmux handlers and
                     the direct-terminal daemon), merged and tagged by source.
-  pop [--lru]       Open `top` in a new window of the running Ghostty (macOS),
+  pop [--triage]    Open `top` in a new window of the running Ghostty (macOS),
                     closed again when `top` quits. Bind it to a global hotkey
                     (e.g. a Shortcuts.app Run Shell Script) for a fleet popup.
+                    Ordered by recency (alt-tab) unless --triage.
   --install         Wire this binary into ~/.claude/settings.json
                     (statusLine + activity hooks) and exit
   --hook <kind>     Run as a Claude Code hook (kinds: stop,
