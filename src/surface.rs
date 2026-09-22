@@ -544,10 +544,7 @@ impl Daemon {
             Some(e) => match e.focused_surface() {
                 Some(key) => match self.match_surface(states, e, &key) {
                     Some(ps) => {
-                        if let Some(mut s) = state::read_session(&ps.session_id) {
-                            s.last_view_ts = Some(now_unix());
-                            let _ = state::write_session(&ps.session_id, &s);
-                        }
+                        state::stamp_view(&ps.session_id);
                         Viewed::Surface(ps.pane_tty.clone())
                     }
                     None => Viewed::OtherTab,

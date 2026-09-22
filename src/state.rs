@@ -234,6 +234,18 @@ pub fn write_session(session_id: &str, s: &SessionState) -> std::io::Result<()> 
     cache::write_atomic(&session_path(session_id), &v.to_string())
 }
 
+/// Mark `session_id` as viewed *now* (`last_view_ts`). The one writer behind
+/// every "you are looking at this session" signal: the tmux handler's focused
+/// pane, the direct-terminal daemon's frontmost surface, and a `top` jump (so
+/// switching is recorded the instant it happens, before any daemon tick notices
+/// the focus change). Drives the attention flag and `top`'s recency order.
+pub fn stamp_view(session_id: &str) {
+    if let Some(mut s) = read_session(session_id) {
+        s.last_view_ts = Some(crate::util::now_unix());
+        let _ = write_session(session_id, &s);
+    }
+}
+
 pub fn remove_pane(server_id: &str, pane_id: &str) {
     let _ = std::fs::remove_file(pane_path(server_id, pane_id));
 }

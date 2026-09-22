@@ -32,6 +32,7 @@ use ratatui::widgets::{Paragraph, Row, Table, TableState};
 
 use crate::fleet::{self, Activity, SessionView};
 use crate::ipc;
+use crate::state;
 use crate::tmux::{self, Tmux};
 use crate::usage;
 use crate::window;
@@ -159,6 +160,11 @@ fn event_loop(terminal: &mut Term, lru: bool) -> io::Result<()> {
 /// raise the hosting OS terminal window (iTerm2/Terminal). Caller gates on
 /// `jumpable`, so at least one path applies.
 fn jump(v: &SessionView, my_server: Option<&str>) {
+    // Record the switch now: the target is what you're about to look at, so it
+    // becomes the most recent session (alt-tab order) and its attention flag
+    // clears — without waiting for a daemon tick to notice the focus change
+    // (which, for a direct terminal, needs the emulator probe to catch up).
+    state::stamp_view(&v.claude_session);
     if let Some(addr) = &v.address {
         if my_server == Some(addr.server_id.as_str()) {
             tmux::CliTmux.focus_pane(&addr.pane_id);

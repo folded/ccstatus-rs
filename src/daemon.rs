@@ -480,11 +480,7 @@ impl Handler {
         let Some(ps) = state::read_pane(&self.server_id, pane) else {
             return;
         };
-        let Some(mut s) = state::read_session(&ps.session_id) else {
-            return;
-        };
-        s.last_view_ts = Some(crate::util::now_unix());
-        let _ = state::write_session(&ps.session_id, &s);
+        state::stamp_view(&ps.session_id);
     }
 
     /// Re-enable `automatic-rename` on every window we flagged, and forget them.
