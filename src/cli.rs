@@ -55,6 +55,16 @@ pub enum ParseOutcome {
     Top {
         lru: bool,
     },
+    /// Open `top` in a transient Ghostty window (for a global hotkey).
+    Pop {
+        lru: bool,
+    },
+    /// Closer spawned by a popped `top`: wait for `pid` to exit, then close
+    /// the Ghostty window recorded under `token`. Not meant to be run by hand.
+    PopClose {
+        token: String,
+        pid: u32,
+    },
     /// Follow the backend daemon logs live (merged, tagged by source).
     Log,
     Help,
@@ -91,6 +101,18 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> ParseOutcome {
                 // `top` is terminal; scan the rest for its flags.
                 let lru = iter.any(|a| a == "--lru");
                 return ParseOutcome::Top { lru };
+            }
+            "pop" => {
+                let lru = iter.any(|a| a == "--lru");
+                return ParseOutcome::Pop { lru };
+            }
+            "--pop-close" => {
+                return match (iter.next(), iter.next().and_then(|p| p.parse().ok())) {
+                    (Some(token), Some(pid)) if !token.is_empty() => {
+                        ParseOutcome::PopClose { token, pid }
+                    }
+                    _ => ParseOutcome::Error("--pop-close requires <token> <pid>".into()),
+                };
             }
             "log" => return ParseOutcome::Log,
             "--hook" => {
@@ -140,6 +162,9 @@ Options:
                     most-recently-seen (tab-switcher) instead of by urgency.
   log               Follow the backend daemon logs live (tmux handlers and
                     the direct-terminal daemon), merged and tagged by source.
+  pop [--lru]       Open `top` in a new window of the running Ghostty (macOS),
+                    closed again when `top` quits. Bind it to a global hotkey
+                    (e.g. a Shortcuts.app Run Shell Script) for a fleet popup.
   --install         Wire this binary into ~/.claude/settings.json
                     (statusLine + activity hooks) and exit
   --hook <kind>     Run as a Claude Code hook (kinds: stop,

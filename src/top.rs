@@ -58,6 +58,9 @@ fn dim() -> Style {
 type Term = Terminal<CrosstermBackend<Stdout>>;
 
 pub fn run(lru: bool) -> ExitCode {
+    // Launched by `ccstatus pop`? Arm the window closer before the UI runs so
+    // the transient window goes away however we exit.
+    crate::pop::arm_close_if_popped();
     match run_inner(lru) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
