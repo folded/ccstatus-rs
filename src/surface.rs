@@ -727,11 +727,15 @@ fn ghostty_terminals() -> Vec<(String, String)> {
     if !util::app_running(util::GHOSTTY_EXE) {
         return Vec::new();
     }
-    let script = r#"tell application "Ghostty"
+    // `sep` is bound *outside* the tell block: Ghostty's scripting dictionary
+    // defines a `tab` class, which shadows AppleScript's `tab` constant inside
+    // `tell application "Ghostty"` and would splice the literal word "tab".
+    let script = r#"set sep to tab
+tell application "Ghostty"
   set out to ""
   repeat with w in windows
     repeat with t in terminals of w
-      set out to out & (id of t) & tab & (name of t) & linefeed
+      set out to out & (id of t) & sep & (name of t) & linefeed
     end repeat
   end repeat
   return out
