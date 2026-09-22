@@ -364,39 +364,77 @@ fn divider_line(area: Rect) -> Paragraph<'static> {
 }
 
 fn table<'a>(views: &'a [SessionView], my_server: Option<&str>, width: u16) -> Table<'a> {
-    let dir_w = dir_width(width);
-    let rows = views.iter().map(|v| session_row(v, my_server, dir_w));
-    let widths = [
-        // Directory first: it's the most useful "which session is this" cue, so
-        // it leads and gets the slack. The cell is pre-elided to `dir_w` keeping
-        // the tail (last path component), so it never clips the useful end.
+    // The model and note columns take only what this frame's rows need (the
+    // note column disappears when no row has one), so the directory column —
+    // the "which session is this" cue — gets every spare cell.
+    let model_w = views
+        .iter()
+        .map(|v| model_text(v).chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(6) as u16; // "Claude" placeholder
+    let note_w = views
+        .iter()
+        .map(|v| note_for(v).chars().count())
+        .max()
+        .unwrap_or(0) as u16;
+    let dir_w = dir_width(width, model_w, note_w);
+    let rows = views
+        .iter()
+        .map(|v| session_row(v, my_server, dir_w, note_w > 0));
+    let mut widths = vec![
+        // Directory first: pre-elided to `dir_w` keeping the tail (last path
+        // component), so it never clips the useful end.
         Constraint::Length(dir_w as u16),
-        Constraint::Length(9),  // activity ("⚑ waiting" is the widest)
-        Constraint::Length(22), // model (longest is "Opus 4.8 (1M context)")
+        Constraint::Length(9), // activity ("⚑ waiting" is the widest)
+        Constraint::Length(model_w),
         Constraint::Length(8),  // ctx N%
         Constraint::Length(10), // idle <age>
-        Constraint::Length(13), // note (jumpability) — "(not in tmux)" = 13
     ];
+    if note_w > 0 {
+        widths.push(Constraint::Length(note_w)); // jumpability note
+    }
     Table::new(rows, widths)
         .column_spacing(1)
         .highlight_symbol(Span::styled("▶ ", Style::default().fg(C_BLUE)))
 }
 
-/// Columns to the left of the fixed ones, i.e. the directory column's width:
-/// the table width minus the fixed columns, the inter-column spacing, the
-/// selection gutter, and a 1-col margin so the elided path can't spill into the
-/// activity column. Floored so a narrow terminal still shows a usable stub.
-fn dir_width(total: u16) -> usize {
-    const FIXED: u16 = 9 + 22 + 8 + 10 + 13;
-    const SPACING: u16 = 5; // 6 columns at column_spacing(1)
+/// The directory column's width: the table width minus the other columns,
+/// the inter-column spacing, the selection gutter, and a 1-col margin so the
+/// elided path can't spill into the activity column. Floored so a narrow
+/// terminal still shows a usable stub.
+fn dir_width(total: u16, model_w: u16, note_w: u16) -> usize {
     const GUTTER: u16 = 2; // the "▶ " highlight symbol
     const MARGIN: u16 = 1;
+    let columns: u16 = if note_w > 0 { 6 } else { 5 };
+    let fixed = 9 + model_w + 8 + 10 + note_w;
+    let spacing = columns - 1; // column_spacing(1)
     total
-        .saturating_sub(FIXED + SPACING + GUTTER + MARGIN)
+        .saturating_sub(fixed + spacing + GUTTER + MARGIN)
         .max(10) as usize
 }
 
-fn session_row<'a>(v: &'a SessionView, my_server: Option<&str>, dir_w: usize) -> Row<'a> {
+fn model_text(v: &SessionView) -> &str {
+    v.model.as_deref().unwrap_or("Claude")
+}
+
+/// Why a row can't be jumped to (empty when it can).
+fn note_for(v: &SessionView) -> &'static str {
+    match (&v.address, &v.window) {
+        (Some(_), _) if !v.jumpable => "(no handler)",
+        (Some(_), _) => "",
+        // No tmux pane: jumpable iff we can raise its OS window.
+        (None, Some(_)) => "",
+        (None, None) => "(not in tmux)",
+    }
+}
+
+fn session_row<'a>(
+    v: &'a SessionView,
+    my_server: Option<&str>,
+    dir_w: usize,
+    show_note: bool,
+) -> Row<'a> {
     // A worktree shows its compact `⎇ repo/leaf` label (the parent repo is lost
     // if we elide the raw `.claude/worktrees/…` path from the head); a normal
     // checkout keeps its full path, elided from the head to keep the useful tail.
@@ -434,10 +472,7 @@ fn session_row<'a>(v: &'a SessionView, my_server: Option<&str>, dir_w: usize) ->
             Activity::Unknown => Span::styled("-", dim()),
         }
     };
-    let model = Span::styled(
-        v.model.as_deref().unwrap_or("Claude"),
-        Style::default().fg(C_WHITE),
-    );
+    let model = Span::styled(model_text(v), Style::default().fg(C_WHITE));
     let ctx = v
         .context_pct
         .map(|p| format!("{p}%"))
@@ -448,15 +483,7 @@ fn session_row<'a>(v: &'a SessionView, my_server: Option<&str>, dir_w: usize) ->
         Some(a) if my_server != Some(a.server_id.as_str()) => "*",
         _ => "",
     };
-    let note = match (&v.address, &v.window) {
-        (Some(_), _) if !v.jumpable => "(no handler)",
-        (Some(_), _) => "",
-        // No tmux pane: jumpable iff we can raise its OS window.
-        (None, Some(_)) => "",
-        (None, None) => "(not in tmux)",
-    };
-
-    Row::new(vec![
+    let mut cells = vec![
         Line::from(dir),
         Line::from(activity),
         Line::from(model),
@@ -465,8 +492,11 @@ fn session_row<'a>(v: &'a SessionView, my_server: Option<&str>, dir_w: usize) ->
             Span::styled("idle ", dim()),
             Span::raw(format!("{age}{here}")),
         ]),
-        Line::styled(note, dim()),
-    ])
+    ];
+    if show_note {
+        cells.push(Line::styled(note_for(v), dim()));
+    }
+    Row::new(cells)
 }
 
 /// Truncate `s` to `width` columns keeping its *right* end — for a path that's
@@ -584,6 +614,37 @@ mod tests {
         for l in &lines {
             assert!(l.chars().count() <= 80, "line over width: {l:?}");
         }
+    }
+
+    /// With no jumpability note and a short model name, the directory column
+    /// absorbs the slack: at 80 cols it gets 37 cells, so a 33-char path shows
+    /// in full where the fixed layout left it 10 cells.
+    #[test]
+    fn directory_column_takes_the_slack() {
+        use ratatui::backend::TestBackend;
+
+        let path = "/Users/tjs/repo/long-project-name"; // 33 chars
+        let mut v = view(
+            path,
+            Some(crate::fleet::PaneAddr {
+                server_id: "srv".into(),
+                pane_id: "%1".into(),
+            }),
+            true,
+        );
+        v.model = Some("Fable 5.1".into());
+        let views = vec![v];
+        let mut term = Terminal::new(TestBackend::new(80, 4)).unwrap();
+        let mut state = TableState::default();
+        term.draw(|f| ui(f, &views, &mut state, Some("srv"), false))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let row: String = (0..buf.area.width)
+            .map(|x| buf[(x, 2)].symbol().to_string())
+            .collect();
+        assert!(row.contains(path), "path should fit in full:\n{row}");
+        assert_eq!(dir_width(80, 9, 0), 80 - (9 + 9 + 8 + 10) - 4 - 2 - 1);
+        assert_eq!(dir_width(80, 22, 13), 10); // the old fixed layout
     }
 
     #[test]
