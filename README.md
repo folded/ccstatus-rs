@@ -11,7 +11,7 @@ two-row token-usage heatmap) on stdout.
 Two steps with a Rust toolchain (stable):
 
 ```sh
-cargo install --git https://github.com/folded/ccstatus-rs --locked
+cargo install --git https://github.com/folded/ccstatus-rs --tag v0.2.2 --locked
 ccstatus --install
 ```
 

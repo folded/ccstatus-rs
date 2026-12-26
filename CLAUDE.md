@@ -33,5 +33,5 @@ This binary reads the user's Claude OAuth token, so every dependency can too.
 
 ## Releasing
 
-Bump `version` in `Cargo.toml` and `Cargo.lock`, merge, then push a matching `vX.Y.Z` tag on `main`.
-`.github/workflows/release.yml` builds, attests and publishes the binaries.
+Bump `version` in `Cargo.toml` and `Cargo.lock`, and the `--tag` in the README's install command. Merge, then push a
+matching `vX.Y.Z` tag on `main`. `.github/workflows/release.yml` builds, attests and publishes the binaries.
