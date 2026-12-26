@@ -1,0 +1,47 @@
+# Supply-chain policy, enforced in CI by `cargo deny check`
+# (.github/workflows/security.yml). This binary reads the user's Claude OAuth
+# token, so every crate in the graph can too.
+
+[graph]
+all-features = true
+
+[advisories]
+db-urls = ["https://github.com/rustsec/advisory-db"]
+yanked = "deny"
+unmaintained = "all"
+# Every entry needs a reason and a way out; delete it once the crate is gone.
+ignore = [
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, no vulnerability; being replaced by jiff" },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Confirmed-malicious names, banned so that no version can enter the graph even
+# if an advisory is late or withdrawn.
+deny = [
+    # RUSTSEC-2026-0260: typosquat of proc-macro2, payload in its build script.
+    { name = "proc-macro1" },
+    # RUSTSEC-2022-0071: typosquat of rust_decimal.
+    { name = "rustdecimal" },
+    # 2025 crates.io campaign: credential stealers posing as logging crates.
+    { name = "faster_log" },
+    { name = "async_println" },
+]
+
+# Only what the graph needs today, so a new license is a deliberate review.
+[licenses]
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
