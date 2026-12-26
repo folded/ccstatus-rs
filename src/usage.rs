@@ -13,7 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chrono::{DateTime, Local, NaiveDateTime, TimeZone, Utc};
+use jiff::{Timestamp, civil, tz::TimeZone};
 use serde_json::Value;
 
 use crate::color::*;
@@ -556,24 +556,25 @@ fn value_as_epoch(v: &Value) -> Option<i64> {
 }
 
 fn iso_to_epoch(s: &str) -> Option<i64> {
-    if let Ok(dt) = DateTime::parse_from_rfc3339(s) {
-        return Some(dt.timestamp());
+    if let Ok(ts) = s.parse::<Timestamp>() {
+        return Some(ts.as_second());
     }
     // Fallback: try without timezone, assume UTC.
-    if let Ok(naive) = NaiveDateTime::parse_from_str(s, "%Y-%m-%dT%H:%M:%S") {
-        return Some(Utc.from_utc_datetime(&naive).timestamp());
-    }
-    None
+    let naive = civil::DateTime::strptime("%Y-%m-%dT%H:%M:%S", s).ok()?;
+    Some(TimeZone::UTC.to_timestamp(naive).ok()?.as_second())
 }
 
 fn epoch_to_iso_utc(epoch: i64) -> Option<String> {
-    let dt = Utc.timestamp_opt(epoch, 0).single()?;
-    Some(dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+    Some(Timestamp::from_second(epoch).ok()?.to_string())
 }
 
 fn format_local(epoch: i64, fmt: &str) -> Option<String> {
-    let dt = Local.timestamp_opt(epoch, 0).single()?;
-    Some(dt.format(fmt).to_string())
+    let ts = Timestamp::from_second(epoch).ok()?;
+    Some(
+        ts.to_zoned_datetime(TimeZone::system())
+            .strftime(fmt)
+            .to_string(),
+    )
 }
 
 /// The prompt-cache TTL (seconds) Anthropic granted this session, inferred from
@@ -632,6 +633,23 @@ fn read_tail(path: &str, max: u64) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn iso_and_epoch_round_trip() {
+        let epoch = 1_784_149_200;
+        let iso = "2026-07-15T21:00:00Z";
+        assert_eq!(epoch_to_iso_utc(epoch).as_deref(), Some(iso));
+        for s in [
+            iso,
+            "2026-07-15T21:00:00.471+00:00",
+            "2026-07-16T07:00:00+10:00",
+            "2026-07-15T21:00:00",
+        ] {
+            assert_eq!(iso_to_epoch(s), Some(epoch), "{s}");
+        }
+        assert_eq!(iso_to_epoch("2026-07-15"), None);
+        assert_eq!(iso_to_epoch("soon"), None);
+    }
 
     #[test]
     fn cache_ttl_from_tier() {
