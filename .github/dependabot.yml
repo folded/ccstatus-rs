@@ -1,0 +1,23 @@
+version: 2
+updates:
+  # The cooldown keeps routine bumps off releases less than a week old, the
+  # window in which a compromised one is usually caught. Security updates are
+  # not subject to it.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      cargo-compatible:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ['*']

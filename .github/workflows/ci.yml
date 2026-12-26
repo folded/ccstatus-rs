@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -21,14 +24,15 @@ jobs:
         # macOS-only tests.
         os: [ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          components: clippy, rustfmt
-      - uses: Swatinem/rust-cache@v2
+          persist-credentials: false
+      # rustup ships on the runners, so no third-party toolchain action is
+      # needed. Installs the version and components in rust-toolchain.toml.
+      - run: rustup toolchain install
       - run: cargo fmt --check
       # Compiles the binary, all tests, and every target for this OS — this is
       # the check that catches a `cfg` mistake breaking the other platform.
-      - run: cargo check --all-targets
-      - run: cargo test
-      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo check --locked --all-targets
+      - run: cargo test --locked
+      - run: cargo clippy --locked --all-targets -- -D warnings
