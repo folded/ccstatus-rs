@@ -10,9 +10,7 @@ db-urls = ["https://github.com/rustsec/advisory-db"]
 yanked = "deny"
 unmaintained = "all"
 # Every entry needs a reason and a way out; delete it once the crate is gone.
-ignore = [
-    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained, no vulnerability; being replaced by jiff" },
-]
+ignore = []
 
 [bans]
 multiple-versions = "warn"

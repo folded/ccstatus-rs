@@ -5,7 +5,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use chrono::{DateTime, Local, NaiveDate, Timelike};
+use jiff::{Timestamp, ZonedDateTime, civil::Date, tz::TimeZone};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -30,8 +30,8 @@ struct Aggregates {
     today_main_raw: [u64; SLOTS],
     today_sub_raw: [u64; SLOTS],
     /// Weighted (date, slot) -> tokens, partitioned by side.
-    history_main: HashMap<(NaiveDate, u32), u64>,
-    history_sub: HashMap<(NaiveDate, u32), u64>,
+    history_main: HashMap<(Date, usize), u64>,
+    history_sub: HashMap<(Date, usize), u64>,
 }
 
 impl Default for Aggregates {
@@ -53,9 +53,9 @@ pub fn render(cwd: &str, transcript_path: Option<&str>, term_cols: u16) -> Optio
     }
 
     let cache_path = cache_path(cwd);
-    let now = Local::now();
-    let today = now.date_naive();
-    let now_slot = now.hour() as usize * 4 + now.minute() as usize / 15;
+    let now = ZonedDateTime::now();
+    let tz = now.time_zone();
+    let (today, now_slot) = local_slot(now.timestamp(), tz);
 
     let cached = cache::read_if_fresh(&cache_path, Duration::from_secs(60))
         .and_then(|s| CachedHeatmap::parse(&s, today));
@@ -64,9 +64,9 @@ pub fn render(cwd: &str, transcript_path: Option<&str>, term_cols: u16) -> Optio
         Some(c) => c,
         None => {
             let dir = resolve_project_dir(cwd, transcript_path)?;
-            let aggs = scan_project(&dir, today)?;
+            let aggs = scan_project(&dir, today, tz)?;
             let computed = CachedHeatmap::from_aggregates(aggs);
-            let _ = cache::write_atomic(&cache_path, &computed.serialize());
+            let _ = cache::write_atomic(&cache_path, &computed.serialize(today));
             computed
         }
     };
@@ -145,13 +145,22 @@ fn resolve_project_dir(cwd: &str, transcript_path: Option<&str>) -> Option<PathB
     if sub.exists() { Some(sub) } else { None }
 }
 
-fn scan_project(dir: &Path, today: NaiveDate) -> Option<Aggregates> {
+/// The local calendar date and quarter-hour slot (`0..SLOTS`) of an instant.
+fn local_slot(ts: Timestamp, tz: &TimeZone) -> (Date, usize) {
+    let dt = tz.to_datetime(ts);
+    (
+        dt.date(),
+        dt.hour() as usize * 4 + dt.minute() as usize / 15,
+    )
+}
+
+fn scan_project(dir: &Path, today: Date, tz: &TimeZone) -> Option<Aggregates> {
     let mut aggs = Aggregates::default();
-    walk(dir, today, &mut aggs);
+    walk(dir, today, tz, &mut aggs);
     Some(aggs)
 }
 
-fn walk(dir: &Path, today: NaiveDate, aggs: &mut Aggregates) {
+fn walk(dir: &Path, today: Date, tz: &TimeZone, aggs: &mut Aggregates) {
     let entries = match fs::read_dir(dir) {
         Ok(e) => e,
         Err(_) => return,
@@ -163,7 +172,7 @@ fn walk(dir: &Path, today: NaiveDate, aggs: &mut Aggregates) {
             Err(_) => continue,
         };
         if ft.is_dir() {
-            walk(&path, today, aggs);
+            walk(&path, today, tz, aggs);
         } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
             let file = match fs::File::open(&path) {
                 Ok(f) => f,
@@ -171,13 +180,13 @@ fn walk(dir: &Path, today: NaiveDate, aggs: &mut Aggregates) {
             };
             let reader = BufReader::new(file);
             for line in reader.lines().map_while(Result::ok) {
-                ingest_line(&line, today, aggs);
+                ingest_line(&line, today, tz, aggs);
             }
         }
     }
 }
 
-fn ingest_line(line: &str, today: NaiveDate, aggs: &mut Aggregates) {
+fn ingest_line(line: &str, today: Date, tz: &TimeZone, aggs: &mut Aggregates) {
     let v: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(_) => return,
@@ -186,13 +195,10 @@ fn ingest_line(line: &str, today: NaiveDate, aggs: &mut Aggregates) {
         Some(s) => s,
         None => return,
     };
-    let dt = match DateTime::parse_from_rfc3339(ts_str) {
-        Ok(d) => d,
-        Err(_) => return,
+    let Ok(ts) = ts_str.parse::<Timestamp>() else {
+        return;
     };
-    let local = dt.with_timezone(&Local);
-    let date = local.date_naive();
-    let slot = local.hour() * 4 + local.minute() / 15;
+    let (date, slot) = local_slot(ts, tz);
 
     let usage = match v.pointer("/message/usage") {
         Some(u) if u.is_object() => u,
@@ -209,13 +215,12 @@ fn ingest_line(line: &str, today: NaiveDate, aggs: &mut Aggregates) {
         .unwrap_or(false);
 
     if date == today {
-        let s = slot as usize;
         if is_sub {
-            aggs.today_sub_weighted[s] += weighted;
-            aggs.today_sub_raw[s] += raw;
+            aggs.today_sub_weighted[slot] += weighted;
+            aggs.today_sub_raw[slot] += raw;
         } else {
-            aggs.today_main_weighted[s] += weighted;
-            aggs.today_main_raw[s] += raw;
+            aggs.today_main_weighted[slot] += weighted;
+            aggs.today_main_raw[slot] += raw;
         }
     }
     let history = if is_sub {
@@ -290,10 +295,10 @@ impl CachedHeatmap {
         }
     }
 
-    fn serialize(&self) -> String {
+    fn serialize(&self, today: Date) -> String {
         let v = serde_json::json!({
             "schema": SCHEMA,
-            "today": Local::now().date_naive().to_string(),
+            "today": today.to_string(),
             "today_main_weighted": self.today_main_weighted.to_vec(),
             "today_sub_weighted": self.today_sub_weighted.to_vec(),
             "today_main_raw": self.today_main_raw.to_vec(),
@@ -304,7 +309,7 @@ impl CachedHeatmap {
         v.to_string()
     }
 
-    fn parse(s: &str, today: NaiveDate) -> Option<Self> {
+    fn parse(s: &str, today: Date) -> Option<Self> {
         let v: Value = serde_json::from_str(s).ok()?;
         if v.get("schema").and_then(|x| x.as_u64()) != Some(SCHEMA as u64) {
             return None;
@@ -407,6 +412,25 @@ fn jet(t: f64) -> (u8, u8, u8) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn local_slot_follows_dst() {
+        let tz = TimeZone::posix("AEST-10AEDT,M10.1.0,M4.1.0/3").unwrap();
+        let slot = |s: &str| {
+            let (date, slot) = local_slot(s.parse().unwrap(), &tz);
+            (date.to_string(), slot)
+        };
+        // 23:45 AEST (+10) and 00:45 AEDT (+11): same UTC time of day.
+        assert_eq!(
+            slot("2026-07-01T13:45:00.123Z"),
+            ("2026-07-01".to_string(), 95)
+        );
+        assert_eq!(slot("2026-12-01T13:45:00Z"), ("2026-12-02".to_string(), 3));
+        assert_eq!(
+            slot("2026-12-02T00:45:00+11:00"),
+            ("2026-12-02".to_string(), 3)
+        );
+    }
 
     #[test]
     fn percentile_edges() {
