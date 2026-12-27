@@ -134,23 +134,14 @@ fn event_loop(terminal: &mut Term, lru: bool) -> io::Result<()> {
                 KeyCode::Char('j') | KeyCode::Down => move_selection(&mut state, &views, 1),
                 KeyCode::Char('k') | KeyCode::Up => move_selection(&mut state, &views, -1),
                 KeyCode::Char('r') => {
-                    views = collect(lru);
+                    refresh(&mut views, &mut state, lru);
                     last_refresh = Instant::now();
-                    reclamp(&mut state, &views);
                 }
                 KeyCode::Char('s') => {
-                    // Flip triage <-> recent, keeping the selected *session*.
+                    // Flip triage <-> recent.
                     lru = !lru;
-                    let keep = state
-                        .selected()
-                        .and_then(|i| views.get(i))
-                        .map(|v| v.claude_session.clone());
-                    views = collect(lru);
+                    refresh(&mut views, &mut state, lru);
                     last_refresh = Instant::now();
-                    match keep.and_then(|k| views.iter().position(|v| v.claude_session == k)) {
-                        Some(i) => state.select(Some(i)),
-                        None => reclamp(&mut state, &views),
-                    }
                 }
                 KeyCode::Enter => {
                     if let Some(v) = state.selected().and_then(|i| views.get(i))
@@ -165,9 +156,8 @@ fn event_loop(terminal: &mut Term, lru: bool) -> io::Result<()> {
         }
 
         if last_refresh.elapsed() >= REFRESH {
-            views = collect(lru);
+            refresh(&mut views, &mut state, lru);
             last_refresh = Instant::now();
-            reclamp(&mut state, &views);
         }
     }
     Ok(())
@@ -217,9 +207,24 @@ fn move_selection(state: &mut TableState, views: &[SessionView], delta: i64) {
     state.select(Some(next));
 }
 
-/// Keep the selection in range after the row set changes under us.
-fn reclamp(state: &mut TableState, views: &[SessionView]) {
-    state.select(selected_index(state.selected().unwrap_or(0), views.len()));
+/// Re-read the fleet, keeping the selected *session* selected wherever it moved
+/// to, so a re-sort can't put another one under the cursor just before Enter.
+fn refresh(views: &mut Vec<SessionView>, state: &mut TableState, lru: bool) {
+    let next = collect(lru);
+    state.select(reselect(views, state.selected(), &next));
+    *views = next;
+}
+
+/// The row in `next` of the session selected in `prev`, or the same index
+/// (clamped) if that session is gone.
+fn reselect(prev: &[SessionView], selected: Option<usize>, next: &[SessionView]) -> Option<usize> {
+    let want = selected.unwrap_or(0);
+    prev.get(want)
+        .and_then(|p| {
+            next.iter()
+                .position(|v| v.claude_session == p.claude_session)
+        })
+        .or_else(|| selected_index(want, next.len()))
 }
 
 // ---- rendering -----------------------------------------------------------
@@ -586,6 +591,21 @@ mod tests {
             window: None,
             jumpable,
         }
+    }
+
+    #[test]
+    fn selection_follows_the_session_across_a_resort() {
+        let named = |id: &str| {
+            let mut v = view("/x", None, false);
+            v.claude_session = id.into();
+            v
+        };
+        let prev = [named("a"), named("b")];
+        let next = [named("t"), named("a"), named("b")];
+        assert_eq!(reselect(&prev, Some(1), &next), Some(2));
+        // The selected session ended: stay near the same row.
+        assert_eq!(reselect(&prev, Some(1), &[named("a")]), Some(0));
+        assert_eq!(reselect(&prev, Some(1), &[]), None);
     }
 
     /// Render one frame to ratatui's test backend and read the cells back as
