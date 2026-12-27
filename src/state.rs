@@ -7,6 +7,7 @@
 //! pane/<server_id>/<TMUX_PANE>.json    written by registrar mode
 //! session/<session_id>.json            written by hook mode
 //! direct-view                          beacon from the direct-terminal daemon
+//! popup-view                           beacon from a popped `top`
 //! pop/<token>                          Ghostty window id, `pop` to its closer
 //! ```
 //!
@@ -23,7 +24,7 @@
 
 use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -255,18 +256,27 @@ pub fn stamp_view(session_id: &str) {
 /// means the daemon is gone and the tmux handler falls back to its own view.
 const DIRECT_VIEW_TTL: Duration = Duration::from_secs(8);
 
-fn direct_view_path() -> PathBuf {
-    cache::cache_dir().join("direct-view")
+/// How long the popup beacon stays trusted. `top` rewrites it on every refresh;
+/// it is left to expire on exit, so that it covers the gap until the daemon's
+/// next poll (up to 3 s) sees where the jump landed.
+const POPUP_VIEW_TTL: Duration = Duration::from_secs(4);
+
+fn direct_view_path(dir: &Path) -> PathBuf {
+    dir.join("direct-view")
+}
+
+fn popup_view_path(dir: &Path) -> PathBuf {
+    dir.join("popup-view")
 }
 
 /// Written by the direct-terminal daemon each poll: whether the frontmost
 /// emulator's focused tab is one of its Claude surfaces. The tmux handler reads
-/// it (see [`direct_surface_viewed`]) so a tmux pane that tmux still calls
+/// it (see [`tmux_covered`]) so a tmux pane that tmux still calls
 /// "focused" isn't stamped as viewed while you're actually looking at a Claude
 /// in a plain terminal window — which would pin it to the top of `top`'s
 /// recency order.
 pub fn publish_direct_view(viewed: bool) {
-    let path = direct_view_path();
+    let path = direct_view_path(&cache::cache_dir());
     let want = if viewed { "1" } else { "0" };
     match fs::read_to_string(&path) {
         Ok(cur) if cur == want => {
@@ -278,13 +288,28 @@ pub fn publish_direct_view(viewed: bool) {
     }
 }
 
-/// Whether a direct-terminal Claude surface is provably on screen right now:
-/// the beacon is fresh and set. Absent or stale reads as `false` (no daemon
-/// to defer to), so tmux-only setups behave as before.
-pub fn direct_surface_viewed() -> bool {
-    let path = direct_view_path();
-    cache::is_fresh(&path, DIRECT_VIEW_TTL)
-        && fs::read_to_string(&path).is_ok_and(|s| s.trim() == "1")
+/// Written by a popped `top` while it runs: its window is in front, so nothing
+/// behind it is being viewed. Without this, tmux's "focused" pane would climb
+/// the recency order while you're choosing from it.
+pub fn publish_popup_view() {
+    let _ = cache::touch(&popup_view_path(&cache::cache_dir()));
+}
+
+/// Whether something other than tmux is provably on screen right now: a
+/// direct-terminal Claude surface or a `ccstatus pop` window. Absent or stale
+/// beacons read as `false`, so tmux-only setups behave as before.
+///
+/// This can't see every case: with a browser or a plain shell tab in front, no
+/// beacon is set and tmux's focused pane still counts as viewed.
+pub fn tmux_covered() -> bool {
+    tmux_covered_in(&cache::cache_dir())
+}
+
+fn tmux_covered_in(dir: &Path) -> bool {
+    let direct = direct_view_path(dir);
+    cache::is_fresh(&popup_view_path(dir), POPUP_VIEW_TTL)
+        || (cache::is_fresh(&direct, DIRECT_VIEW_TTL)
+            && fs::read_to_string(&direct).is_ok_and(|s| s.trim() == "1"))
 }
 
 pub fn remove_pane(server_id: &str, pane_id: &str) {
@@ -327,6 +352,21 @@ fn sanitize(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tmux_is_covered_by_a_direct_view_or_a_popup() {
+        let dir = std::env::temp_dir().join(format!("ccstatus-covered-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!tmux_covered_in(&dir));
+        fs::write(direct_view_path(&dir), "0").unwrap();
+        assert!(!tmux_covered_in(&dir));
+        fs::write(direct_view_path(&dir), "1").unwrap();
+        assert!(tmux_covered_in(&dir));
+        fs::write(direct_view_path(&dir), "0").unwrap();
+        fs::write(popup_view_path(&dir), "").unwrap();
+        assert!(tmux_covered_in(&dir));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn sanitize_keeps_tmux_pane_format() {
