@@ -68,12 +68,12 @@ pub struct SessionState {
     /// cleared by the next sign of forward progress (`PostToolUse`,
     /// `UserPromptSubmit`, `Stop`). Drives [`crate::fleet::Activity::NeedsInput`].
     pub last_notify_ts: Option<i64>,
-    /// When the session's pane was last *viewed* — stamped by the per-session
-    /// handler each tick while its tmux pane is focused. Drives the "finished
-    /// while you weren't looking" attention flag: a turn completing after this
-    /// (`last_turn_ts > last_view_ts`) means an unattended completion. Never
-    /// written for a non-tmux session (no handler), so those clear on the next
-    /// prompt instead. See [`crate::fleet::attention`].
+    /// When the session was last *viewed*, stamped through [`stamp_view`] by the
+    /// tmux handler, the direct-terminal daemon and a `top` jump. Drives the
+    /// "finished while you weren't looking" attention flag: a turn completing
+    /// after this (`last_turn_ts > last_view_ts`) means an unattended
+    /// completion. A session none of them covers clears on the next prompt
+    /// instead. See [`crate::fleet::attention`].
     pub last_view_ts: Option<i64>,
     /// The prompt-cache TTL Anthropic granted this session, in seconds, inferred
     /// from the most recent turn's cache-creation tier (3600 = the 1-hour cache
