@@ -277,6 +277,7 @@ pub fn run() -> ExitCode {
                 .log
                 .write("window flag disabled; clearing titles and exiting");
             daemon.restore_all();
+            state::publish_direct_view(false);
             return ExitCode::SUCCESS;
         }
 
@@ -290,6 +291,7 @@ pub fn run() -> ExitCode {
         if live.is_empty() && last_activity.elapsed() > IDLE_EXIT_AFTER {
             daemon.log.write("idle with no surfaces; exiting");
             daemon.restore_all();
+            state::publish_direct_view(false);
             return ExitCode::SUCCESS;
         }
         thread::sleep(if front.is_some() {
