@@ -16,12 +16,13 @@ pub fn now_unix() -> i64 {
 }
 
 /// Whether a process is still alive (`kill(pid, 0)`: 0 = exists, EPERM =
-/// exists but unsignalable, ESRCH = gone). `pid == 0` is treated as dead.
+/// exists but unsignalable, ESRCH = gone). Pids that `kill` would
+/// read as a process group (0, or negative once cast) are treated as dead.
 pub fn pid_alive(pid: u32) -> bool {
-    if pid == 0 {
+    let Ok(pid @ 1..) = i32::try_from(pid) else {
         return false;
-    }
-    if unsafe { libc::kill(pid as i32, 0) } == 0 {
+    };
+    if unsafe { libc::kill(pid, 0) } == 0 {
         return true;
     }
     std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
@@ -406,6 +407,14 @@ mod tests {
         // A shell merely mentioning the name isn't the app.
         assert!(!any_running(&procs, "Terminal.app/Contents/MacOS/Terminal"));
         assert!(!any_running(&[], "Ghostty.app/Contents/MacOS/ghostty"));
+    }
+
+    #[test]
+    fn pid_alive_rejects_process_group_pids() {
+        use super::pid_alive;
+        assert!(pid_alive(std::process::id()));
+        assert!(!pid_alive(0));
+        assert!(!pid_alive(u32::MAX));
     }
 
     #[test]

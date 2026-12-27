@@ -89,7 +89,7 @@ mod macos {
 
     use super::{TOKEN_ENV, applescript_escape, is_safe, top_command};
     use crate::cache;
-    use crate::util::{GHOSTTY_EXE, app_running};
+    use crate::util::{GHOSTTY_EXE, app_running, pid_alive};
 
     /// Where `pop` records `<token> -> window id` for the closer.
     fn token_path(token: &str) -> PathBuf {
@@ -162,14 +162,6 @@ end tell"#,
             });
         }
         let _ = cmd.spawn();
-    }
-
-    fn pid_alive(pid: u32) -> bool {
-        // kill(0) probes existence; EPERM would still mean "exists".
-        if unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
-            return true;
-        }
-        std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
     }
 
     pub fn close_after_exit(token: &str, pid: u32) -> ExitCode {
