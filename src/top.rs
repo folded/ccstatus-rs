@@ -380,13 +380,15 @@ fn table<'a>(views: &'a [SessionView], my_server: Option<&str>, width: u16) -> T
     // the "which session is this" cue — gets every spare cell.
     let model_w = views
         .iter()
-        .map(|v| model_text(v).chars().count())
+        .map(|v| Span::raw(model_text(v)).width())
         .max()
         .unwrap_or(0)
-        .max(6) as u16; // "Claude" placeholder
+        // Up to "Opus 4.8 (1M context)"; a longer name is clipped rather than
+        // pushing the other columns off a narrow terminal.
+        .clamp(6, 22) as u16;
     let note_w = views
         .iter()
-        .map(|v| note_for(v).chars().count())
+        .map(|v| Span::raw(note_for(v)).width())
         .max()
         .unwrap_or(0) as u16;
     let dir_w = dir_width(width, model_w, note_w);
@@ -524,16 +526,25 @@ fn dir_cell(cwd: &str) -> String {
 }
 
 /// Truncate `s` to `width` columns keeping its *left* end, eliding the tail
-/// with `…`. Char-based, which is fine for names. Does not preserve a trailing
+/// with `…`. Measured in terminal cells, so wide (CJK, emoji) and combining
+/// characters line up. Does not preserve a trailing
 /// `/` marker: a clipped name is visibly clipped either way.
 fn elide_right(s: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
-    if s.chars().count() <= width {
+    let cells = |s: &str| Span::raw(s).width();
+    if cells(s) <= width {
         return s.to_string();
     }
-    let head: String = s.chars().take(width - 1).collect();
+    let mut used = 0;
+    let head: String = s
+        .chars()
+        .take_while(|c| {
+            used += cells(c.encode_utf8(&mut [0; 4]));
+            used < width
+        })
+        .collect();
     format!("{head}…")
 }
 
@@ -710,6 +721,10 @@ mod tests {
         assert_eq!(elide_right("short/", 20), "short/");
         assert_eq!(elide_right("a-long-project-name/", 10), "a-long-pr…");
         assert_eq!(elide_right("anything", 0), "");
+        // Wide characters take two cells; combining marks take none.
+        assert_eq!(elide_right("日本語/", 7), "日本語/");
+        assert_eq!(elide_right("日本語/", 6), "日本…");
+        assert_eq!(elide_right("cafe\u{301}/", 5), "cafe\u{301}/");
         assert!(elide_right("a-long-project-name/", 10).chars().count() <= 10);
     }
 }
