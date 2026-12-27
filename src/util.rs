@@ -121,6 +121,51 @@ pub fn ps_snapshot() -> Vec<ProcInfo> {
         .collect()
 }
 
+/// Bundle-executable fragments identifying the macOS emulators we script.
+/// Matched against a full `ps` command line, so a shell named `ghostty` or a
+/// `Terminal` in some other path can't spoof them.
+#[cfg(target_os = "macos")]
+pub const GHOSTTY_EXE: &str = "Ghostty.app/Contents/MacOS/ghostty";
+#[cfg(target_os = "macos")]
+pub const ITERM2_EXE: &str = "iTerm.app/Contents/MacOS/iTerm2";
+#[cfg(target_os = "macos")]
+pub const TERMINAL_APP_EXE: &str = "Terminal.app/Contents/MacOS/Terminal";
+
+/// IO: whether an app whose executable path contains `exe_fragment` is alive.
+/// **Gate every AppleScript `tell application` on this.** Scripting an app
+/// that isn't running makes LaunchServices launch it — and the launched app
+/// inherits *our* environment, so when we run as a Claude Code hook, every
+/// shell the emulator opens afterwards carries `CLAUDE_CODE_CHILD_SESSION`
+/// and the hook's `PATH`, and any `claude` started there thinks it's nested.
+#[cfg(target_os = "macos")]
+pub fn app_running(exe_fragment: &str) -> bool {
+    any_running(&ps_snapshot(), exe_fragment)
+}
+
+/// Pure half of [`app_running`]: a non-zombie process whose *executable* ends
+/// with `exe_fragment`.
+#[cfg(any(target_os = "macos", test))]
+pub fn any_running(procs: &[ProcInfo], exe_fragment: &str) -> bool {
+    procs
+        .iter()
+        .any(|p| !p.state.starts_with('Z') && runs_executable(&p.command, exe_fragment))
+}
+
+/// Whether `command` (a `ps` command line) runs the executable ending in
+/// `exe_fragment`, rather than naming it in an argument. `ps` doesn't quote, and
+/// a bundle may live under a path with spaces, so this can't just take the first
+/// word: the fragment must complete one absolute path starting the line.
+#[cfg(any(target_os = "macos", test))]
+fn runs_executable(command: &str, exe_fragment: &str) -> bool {
+    let Some((prefix, rest)) = command.split_once(exe_fragment) else {
+        return false;
+    };
+    prefix.starts_with('/')
+        && prefix.ends_with('/')
+        && !prefix.contains(" /")
+        && (rest.is_empty() || rest.starts_with(' '))
+}
+
 /// Pure: which of `claude_pids` host a live background Bash task — a session
 /// process with a descendant carrying the [`BG_WRAPPER_MARKER`].
 pub fn background_task_pids(procs: &[ProcInfo], claude_pids: &HashSet<u32>) -> HashSet<u32> {
@@ -339,6 +384,42 @@ mod tests {
             state: state.into(),
             command: command.into(),
         }
+    }
+
+    #[test]
+    fn any_running_matches_live_bundle_executables_only() {
+        use super::any_running;
+        let procs = vec![
+            proc(1, 0, "S", "/sbin/launchd"),
+            proc(
+                41416,
+                1,
+                "S",
+                "/Applications/Ghostty.app/Contents/MacOS/ghostty",
+            ),
+            proc(500, 1, "Z", "/Applications/iTerm.app/Contents/MacOS/iTerm2"),
+            proc(600, 1, "S", "/bin/zsh -c ghostty"),
+        ];
+        assert!(any_running(&procs, "Ghostty.app/Contents/MacOS/ghostty"));
+        // A zombie doesn't count as running.
+        assert!(!any_running(&procs, "iTerm.app/Contents/MacOS/iTerm2"));
+        // A shell merely mentioning the name isn't the app.
+        assert!(!any_running(&procs, "Terminal.app/Contents/MacOS/Terminal"));
+        assert!(!any_running(&[], "Ghostty.app/Contents/MacOS/ghostty"));
+    }
+
+    #[test]
+    fn runs_executable_ignores_arguments() {
+        use super::runs_executable;
+        let exe = "Ghostty.app/Contents/MacOS/ghostty";
+        let full = "/Applications/Ghostty.app/Contents/MacOS/ghostty";
+        assert!(runs_executable(full, exe));
+        assert!(runs_executable(&format!("{full} --flag"), exe));
+        assert!(runs_executable(&format!("/Users/x/My Apps/{exe}"), exe));
+        assert!(!runs_executable(&format!("vim {full}"), exe));
+        assert!(!runs_executable(&format!("/usr/bin/open {full}"), exe));
+        assert!(!runs_executable(&format!("/usr/bin/grep {exe}"), exe));
+        assert!(!runs_executable(&format!("{full}-helper"), exe));
     }
 
     #[test]
