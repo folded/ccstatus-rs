@@ -6,6 +6,8 @@
 //! ```text
 //! pane/<server_id>/<TMUX_PANE>.json    written by registrar mode
 //! session/<session_id>.json            written by hook mode
+//! direct-view                          beacon from the direct-terminal daemon
+//! popup-view                           beacon from a popped `top`
 //! pop/<token>                          Ghostty window id, `pop` to its closer
 //! ```
 //!
@@ -21,7 +23,9 @@
 #![allow(dead_code)]
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -64,12 +68,12 @@ pub struct SessionState {
     /// cleared by the next sign of forward progress (`PostToolUse`,
     /// `UserPromptSubmit`, `Stop`). Drives [`crate::fleet::Activity::NeedsInput`].
     pub last_notify_ts: Option<i64>,
-    /// When the session's pane was last *viewed* — stamped by the per-session
-    /// handler each tick while its tmux pane is focused. Drives the "finished
-    /// while you weren't looking" attention flag: a turn completing after this
-    /// (`last_turn_ts > last_view_ts`) means an unattended completion. Never
-    /// written for a non-tmux session (no handler), so those clear on the next
-    /// prompt instead. See [`crate::fleet::attention`].
+    /// When the session was last *viewed*, stamped through [`stamp_view`] by the
+    /// tmux handler, the direct-terminal daemon and a `top` jump. Drives the
+    /// "finished while you weren't looking" attention flag: a turn completing
+    /// after this (`last_turn_ts > last_view_ts`) means an unattended
+    /// completion. A session none of them covers clears on the next prompt
+    /// instead. See [`crate::fleet::attention`].
     pub last_view_ts: Option<i64>,
     /// The prompt-cache TTL Anthropic granted this session, in seconds, inferred
     /// from the most recent turn's cache-creation tier (3600 = the 1-hour cache
@@ -235,6 +239,79 @@ pub fn write_session(session_id: &str, s: &SessionState) -> std::io::Result<()> 
     cache::write_atomic(&session_path(session_id), &v.to_string())
 }
 
+/// Mark `session_id` as viewed *now* (`last_view_ts`). The one writer behind
+/// every "you are looking at this session" signal: the tmux handler's focused
+/// pane, the direct-terminal daemon's frontmost surface, and a `top` jump (so
+/// switching is recorded the instant it happens, before any daemon tick notices
+/// the focus change). Drives the attention flag and `top`'s recency order.
+pub fn stamp_view(session_id: &str) {
+    if let Some(mut s) = read_session(session_id) {
+        s.last_view_ts = Some(crate::util::now_unix());
+        let _ = write_session(session_id, &s);
+    }
+}
+
+/// How long the direct-view beacon stays trusted: the surface daemon rewrites
+/// it every poll (1 s frontmost, 3 s backgrounded), so a beacon older than this
+/// means the daemon is gone and the tmux handler falls back to its own view.
+const DIRECT_VIEW_TTL: Duration = Duration::from_secs(8);
+
+/// How long the popup beacon stays trusted. `top` rewrites it on every refresh;
+/// it is left to expire on exit, so that it covers the gap until the daemon's
+/// next poll (up to 3 s) sees where the jump landed.
+const POPUP_VIEW_TTL: Duration = Duration::from_secs(4);
+
+fn direct_view_path(dir: &Path) -> PathBuf {
+    dir.join("direct-view")
+}
+
+fn popup_view_path(dir: &Path) -> PathBuf {
+    dir.join("popup-view")
+}
+
+/// Written by the direct-terminal daemon each poll: whether the frontmost
+/// emulator's focused tab is one of its Claude surfaces. The tmux handler reads
+/// it (see [`tmux_covered`]) so a tmux pane that tmux still calls
+/// "focused" isn't stamped as viewed while you're actually looking at a Claude
+/// in a plain terminal window — which would pin it to the top of `top`'s
+/// recency order.
+pub fn publish_direct_view(viewed: bool) {
+    let path = direct_view_path(&cache::cache_dir());
+    let want = if viewed { "1" } else { "0" };
+    match fs::read_to_string(&path) {
+        Ok(cur) if cur == want => {
+            let _ = cache::touch(&path);
+        }
+        _ => {
+            let _ = cache::write_atomic(&path, want);
+        }
+    }
+}
+
+/// Written by a popped `top` while it runs: its window is in front, so nothing
+/// behind it is being viewed. Without this, tmux's "focused" pane would climb
+/// the recency order while you're choosing from it.
+pub fn publish_popup_view() {
+    let _ = cache::touch(&popup_view_path(&cache::cache_dir()));
+}
+
+/// Whether something other than tmux is provably on screen right now: a
+/// direct-terminal Claude surface or a `ccstatus pop` window. Absent or stale
+/// beacons read as `false`, so tmux-only setups behave as before.
+///
+/// This can't see every case: with a browser or a plain shell tab in front, no
+/// beacon is set and tmux's focused pane still counts as viewed.
+pub fn tmux_covered() -> bool {
+    tmux_covered_in(&cache::cache_dir())
+}
+
+fn tmux_covered_in(dir: &Path) -> bool {
+    let direct = direct_view_path(dir);
+    cache::is_fresh(&popup_view_path(dir), POPUP_VIEW_TTL)
+        || (cache::is_fresh(&direct, DIRECT_VIEW_TTL)
+            && fs::read_to_string(&direct).is_ok_and(|s| s.trim() == "1"))
+}
+
 pub fn remove_pane(server_id: &str, pane_id: &str) {
     let _ = std::fs::remove_file(pane_path(server_id, pane_id));
 }
@@ -275,6 +352,21 @@ fn sanitize(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tmux_is_covered_by_a_direct_view_or_a_popup() {
+        let dir = std::env::temp_dir().join(format!("ccstatus-covered-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        assert!(!tmux_covered_in(&dir));
+        fs::write(direct_view_path(&dir), "0").unwrap();
+        assert!(!tmux_covered_in(&dir));
+        fs::write(direct_view_path(&dir), "1").unwrap();
+        assert!(tmux_covered_in(&dir));
+        fs::write(direct_view_path(&dir), "0").unwrap();
+        fs::write(popup_view_path(&dir), "").unwrap();
+        assert!(tmux_covered_in(&dir));
+        fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn sanitize_keeps_tmux_pane_format() {

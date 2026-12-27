@@ -474,17 +474,21 @@ impl Handler {
         let Some(pane) = self.focused_pane.as_deref() else {
             return;
         };
+        // tmux's focused pane is only "viewed" if this client is what's on
+        // screen. tmux's own client focus flag isn't reliable for that (Ghostty
+        // leaves it set while another window is frontmost), but the
+        // direct-terminal daemon knows when a Claude in a plain terminal tab is
+        // in front, and a popped `top` knows that it is — defer to them.
+        if state::tmux_covered() {
+            return;
+        }
         if !self.panes.contains(pane) {
             return;
         }
         let Some(ps) = state::read_pane(&self.server_id, pane) else {
             return;
         };
-        let Some(mut s) = state::read_session(&ps.session_id) else {
-            return;
-        };
-        s.last_view_ts = Some(crate::util::now_unix());
-        let _ = state::write_session(&ps.session_id, &s);
+        state::stamp_view(&ps.session_id);
     }
 
     /// Re-enable `automatic-rename` on every window we flagged, and forget them.

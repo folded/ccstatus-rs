@@ -277,6 +277,7 @@ pub fn run() -> ExitCode {
                 .log
                 .write("window flag disabled; clearing titles and exiting");
             daemon.restore_all();
+            state::publish_direct_view(false);
             return ExitCode::SUCCESS;
         }
 
@@ -290,6 +291,7 @@ pub fn run() -> ExitCode {
         if live.is_empty() && last_activity.elapsed() > IDLE_EXIT_AFTER {
             daemon.log.write("idle with no surfaces; exiting");
             daemon.restore_all();
+            state::publish_direct_view(false);
             return ExitCode::SUCCESS;
         }
         thread::sleep(if front.is_some() {
@@ -544,10 +546,7 @@ impl Daemon {
             Some(e) => match e.focused_surface() {
                 Some(key) => match self.match_surface(states, e, &key) {
                     Some(ps) => {
-                        if let Some(mut s) = state::read_session(&ps.session_id) {
-                            s.last_view_ts = Some(now_unix());
-                            let _ = state::write_session(&ps.session_id, &s);
-                        }
+                        state::stamp_view(&ps.session_id);
                         Viewed::Surface(ps.pane_tty.clone())
                     }
                     None => Viewed::OtherTab,
@@ -558,6 +557,10 @@ impl Daemon {
                 None => Viewed::ScriptUnavailable,
             },
         };
+
+        // Tell the tmux handlers whether a direct surface is what's on screen,
+        // so they don't keep stamping tmux's "focused" pane as viewed meanwhile.
+        state::publish_direct_view(matches!(view, Viewed::Surface(_)));
 
         if view != self.prev_view {
             self.log.write(&format!("view -> {}", view.label()));

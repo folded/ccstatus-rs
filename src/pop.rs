@@ -18,6 +18,11 @@ use std::process::ExitCode;
 /// `top` knows it runs in a transient window and should arm the closer.
 pub const TOKEN_ENV: &str = "CCSTATUS_POP";
 
+/// Whether this process runs in a transient window opened by `pop`.
+pub fn is_popped() -> bool {
+    std::env::var_os(TOKEN_ENV).is_some()
+}
+
 /// Arm the closer for the current process if it was launched by `pop`
 /// (no-op otherwise). Called by `top` *before* its UI runs, so even a crash
 /// still closes the window.

@@ -32,6 +32,7 @@ use ratatui::widgets::{Paragraph, Row, Table, TableState};
 
 use crate::fleet::{self, Activity, SessionView};
 use crate::ipc;
+use crate::state;
 use crate::tmux::{self, Tmux};
 use crate::usage;
 use crate::window;
@@ -74,6 +75,10 @@ pub fn run(lru: bool) -> ExitCode {
 /// first — tab-switcher) when `lru`, else the triage order `fleet::collect`
 /// already applies.
 fn collect(lru: bool) -> Vec<SessionView> {
+    // Runs at every refresh, which keeps the beacon fresh.
+    if crate::pop::is_popped() {
+        state::publish_popup_view();
+    }
     let mut views = fleet::collect();
     if lru {
         views.sort_by(|a, b| {
@@ -159,16 +164,23 @@ fn event_loop(terminal: &mut Term, lru: bool) -> io::Result<()> {
 /// raise the hosting OS terminal window (iTerm2/Terminal). Caller gates on
 /// `jumpable`, so at least one path applies.
 fn jump(v: &SessionView, my_server: Option<&str>) {
+    // Record a switch as it happens: the target is what you're about to look at, so it
+    // becomes the most recent session (alt-tab order) and its attention flag
+    // clears — without waiting for a daemon tick to notice the focus change
+    // (which, for a direct terminal, needs the emulator probe to catch up).
     if let Some(addr) = &v.address {
         if my_server == Some(addr.server_id.as_str()) {
             tmux::CliTmux.focus_pane(&addr.pane_id);
         } else {
             ipc::notify_focus(&addr.server_id, &addr.pane_id);
         }
+        state::stamp_view(&v.claude_session);
         return;
     }
-    if let Some(w) = &v.window {
-        window::focus(w);
+    if let Some(w) = &v.window
+        && window::focus(w)
+    {
+        state::stamp_view(&v.claude_session);
     }
 }
 
