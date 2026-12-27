@@ -142,13 +142,28 @@ pub fn app_running(exe_fragment: &str) -> bool {
     any_running(&ps_snapshot(), exe_fragment)
 }
 
-/// Pure half of [`app_running`]: a non-zombie process whose command line
-/// contains `exe_fragment`.
+/// Pure half of [`app_running`]: a non-zombie process whose *executable* ends
+/// with `exe_fragment`.
 #[cfg(any(target_os = "macos", test))]
 pub fn any_running(procs: &[ProcInfo], exe_fragment: &str) -> bool {
     procs
         .iter()
-        .any(|p| !p.state.starts_with('Z') && p.command.contains(exe_fragment))
+        .any(|p| !p.state.starts_with('Z') && runs_executable(&p.command, exe_fragment))
+}
+
+/// Whether `command` (a `ps` command line) runs the executable ending in
+/// `exe_fragment`, rather than naming it in an argument. `ps` doesn't quote, and
+/// a bundle may live under a path with spaces, so this can't just take the first
+/// word: the fragment must complete one absolute path starting the line.
+#[cfg(any(target_os = "macos", test))]
+fn runs_executable(command: &str, exe_fragment: &str) -> bool {
+    let Some((prefix, rest)) = command.split_once(exe_fragment) else {
+        return false;
+    };
+    prefix.starts_with('/')
+        && prefix.ends_with('/')
+        && !prefix.contains(" /")
+        && (rest.is_empty() || rest.starts_with(' '))
 }
 
 /// Pure: which of `claude_pids` host a live background Bash task — a session
@@ -391,6 +406,20 @@ mod tests {
         // A shell merely mentioning the name isn't the app.
         assert!(!any_running(&procs, "Terminal.app/Contents/MacOS/Terminal"));
         assert!(!any_running(&[], "Ghostty.app/Contents/MacOS/ghostty"));
+    }
+
+    #[test]
+    fn runs_executable_ignores_arguments() {
+        use super::runs_executable;
+        let exe = "Ghostty.app/Contents/MacOS/ghostty";
+        let full = "/Applications/Ghostty.app/Contents/MacOS/ghostty";
+        assert!(runs_executable(full, exe));
+        assert!(runs_executable(&format!("{full} --flag"), exe));
+        assert!(runs_executable(&format!("/Users/x/My Apps/{exe}"), exe));
+        assert!(!runs_executable(&format!("vim {full}"), exe));
+        assert!(!runs_executable(&format!("/usr/bin/open {full}"), exe));
+        assert!(!runs_executable(&format!("/usr/bin/grep {exe}"), exe));
+        assert!(!runs_executable(&format!("{full}-helper"), exe));
     }
 
     #[test]
