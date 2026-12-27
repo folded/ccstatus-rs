@@ -19,7 +19,13 @@ nouns below are specific to ccstatus.
 - **top** — `ccstatus top` (`top.rs`). An interactive aggregate surface over
   **all** live Claude sessions (not one tmux session): reads the **fleet**,
   renders a table, and **jumps** to a selected session. Pull-based — it needs
-  no focus events, just the on-disk **state**.
+  no focus events, just the on-disk **state**. A **jump** stamps the target's
+  view time.
+- **pop** — `ccstatus pop` (`pop.rs`). Opens **top** in a transient window of
+  the running Ghostty, for a global hotkey. Records the window's id under a
+  one-off token that **top** receives in `CCSTATUS_POP`.
+- **pop closer** — `ccstatus --pop-close <token> <pid>` (`pop.rs`). Spawned
+  detached by a popped **top**; waits for it to exit, then closes the window.
 
 ## Concepts
 
@@ -51,19 +57,27 @@ nouns below are specific to ccstatus.
   `daemon::Handler::update_window_flags`, `git::status`.
 - **attention** — "finished while you weren't looking": a session that's
   settled (`Waiting`/`Idle`) whose last turn completed *after* it was last
-  viewed (`last_turn_ts > last_view_ts`). The handler stamps `last_view_ts`
-  each tick while its pane is focused, so focusing clears it; a non-tmux session
-  (no handler) has no view stamp, so it clears on the next prompt instead.
+  viewed (`last_turn_ts > last_view_ts`). `last_view_ts` is stamped
+  through `state::stamp_view` by the handler (its focused pane, unless a **view
+  beacon** says something else is in front), by the direct-terminal daemon (the
+  focused surface; it runs only with the **window flag** enabled) and by a
+  **jump**. A session none of them covers clears on the next prompt instead.
   Surfaced as the `done` flag in the window name and floated under `NeedsInput`
   in **top**. Pure `fleet::attention`; field on `SessionView`.
+- **view beacon** — a short-lived file telling the handlers that tmux isn't
+  what's on screen: `direct-view` (direct-terminal daemon: a Claude surface is
+  focused) or `popup-view` (a popped **top** is open). See `state::tmux_covered`.
 - **state** — the on-disk data contract under `/tmp/ccstatus-<uid>/`:
-  `pane/<server>/<pane>.json` (registrar, tmux-only) and `session/<id>.json`.
+  `pane/<server>/<pane>.json` (registrar, tmux-only), `session/<id>.json`, and
+  the short-lived `pop/<token>` (**pop** → **pop closer** window id).
   The session file carries **presence** (model, cwd, context %, `claude_pid`,
   and the terminal identity `term_program`/`iterm_session_id` for a non-tmux
   **window** jump) written by the registrar on *every* render — including
   outside tmux — plus
-  the turn fields (`last_turn_ts`, `turn_count`) written by the hook. Two
-  writers, disjoint fields, each read-modify-writing the whole record.
+  the turn fields (`last_turn_ts`, `turn_count`) written by the hook;
+  `last_view_ts` comes from the writers listed under **attention**. Each
+  read-modify-writes the whole record without a lock, so a write can be lost to
+  a concurrent one.
 - **fleet** — the aggregate read model over **all** sessions' **state**
   (`fleet.rs`). **Session-driven**: the row is a Claude session (its presence
   record); a pane file, when present, supplies the tmux jump address, and a

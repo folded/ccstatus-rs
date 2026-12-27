@@ -277,6 +277,7 @@ pub fn run() -> ExitCode {
                 .log
                 .write("window flag disabled; clearing titles and exiting");
             daemon.restore_all();
+            state::publish_direct_view(false);
             return ExitCode::SUCCESS;
         }
 
@@ -290,6 +291,7 @@ pub fn run() -> ExitCode {
         if live.is_empty() && last_activity.elapsed() > IDLE_EXIT_AFTER {
             daemon.log.write("idle with no surfaces; exiting");
             daemon.restore_all();
+            state::publish_direct_view(false);
             return ExitCode::SUCCESS;
         }
         thread::sleep(if front.is_some() {
@@ -675,10 +677,24 @@ impl Emulator {
         }
     }
 
+    /// The app's bundle executable, for the "is it running?" gate.
+    fn exe_fragment(self) -> &'static str {
+        match self {
+            Self::Ghostty => util::GHOSTTY_EXE,
+            Self::ITerm2 => util::ITERM2_EXE,
+            Self::TerminalApp => util::TERMINAL_APP_EXE,
+        }
+    }
+
     /// The focus key for the tab the user is looking at, or `None` when this
     /// emulator isn't frontmost or the scripting call fails (no Automation grant
     /// / no window). Needs the one-time Automation permission.
     fn focused_surface(self) -> Option<FocusKey> {
+        // `frontmost_emulator` ran before this tick's slow work, so the app may
+        // have quit since; scripting it now would relaunch it.
+        if !util::app_running(self.exe_fragment()) {
+            return None;
+        }
         match self {
             Self::Ghostty => run_osascript_line(
                 r#"tell application "Ghostty"
@@ -722,42 +738,6 @@ fn run_osascript_line(script: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_string())
 }
 
-/// Every Ghostty terminal as `(id, name)`. The `id` is a stable,
-/// title-independent scripting handle; `name` is the current tab title (used
-/// only to spot our sentinel during the handshake).
-#[cfg(target_os = "macos")]
-fn ghostty_terminals() -> Vec<(String, String)> {
-    // Never script Ghostty when it isn't running: `tell application` would
-    // launch it with the daemon's (hook-inherited) environment.
-    if !util::app_running(util::GHOSTTY_EXE) {
-        return Vec::new();
-    }
-    // `sep` is bound *outside* the tell block: Ghostty's scripting dictionary
-    // defines a `tab` class, which shadows AppleScript's `tab` constant inside
-    // `tell application "Ghostty"` and would splice the literal word "tab".
-    let script = r#"set sep to tab
-tell application "Ghostty"
-  set out to ""
-  repeat with w in windows
-    repeat with t in terminals of w
-      set out to out & (id of t) & sep & (name of t) & linefeed
-    end repeat
-  end repeat
-  return out
-end tell"#;
-    let Ok(out) = Command::new("osascript").arg("-e").arg(script).output() else {
-        return Vec::new();
-    };
-    if !out.status.success() {
-        return Vec::new();
-    }
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| l.split_once('\t'))
-        .map(|(id, name)| (id.to_string(), name.to_string()))
-        .collect()
-}
-
 /// Learn the Ghostty scripting `id` of the terminal on `pty` via a one-shot title
 /// handshake: snapshot the terminals, plant a unique sentinel title through the
 /// pty, find the terminal that now carries it, then restore its prior title.
@@ -766,14 +746,14 @@ end tell"#;
 /// id is stable and title-independent, this runs once per surface.
 #[cfg(target_os = "macos")]
 fn ghostty_id_for_pty(pty: &str, nonce: u64) -> Option<String> {
-    let before = ghostty_terminals();
+    let before = crate::window::ghostty_terminals();
     if before.is_empty() {
         return None;
     }
     let sentinel = format!("ccstatus-map-{nonce}");
     write_pty(pty, &osc_title(&sentinel));
     thread::sleep(Duration::from_millis(80));
-    let id = ghostty_terminals()
+    let id = crate::window::ghostty_terminals()
         .into_iter()
         .find(|(_, name)| *name == sentinel)
         .map(|(id, _)| id)?;

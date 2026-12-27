@@ -478,8 +478,8 @@ impl Handler {
         // screen. tmux's own client focus flag isn't reliable for that (Ghostty
         // leaves it set while another window is frontmost), but the
         // direct-terminal daemon knows when a Claude in a plain terminal tab is
-        // in front — defer to it then.
-        if state::direct_surface_viewed() {
+        // in front, and a popped `top` knows that it is — defer to them.
+        if state::tmux_covered() {
             return;
         }
         if !self.panes.contains(pane) {
