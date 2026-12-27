@@ -71,13 +71,15 @@ Subcommands:
 
 ```
 ccstatus top [--lru]  Interactive table of every live Claude session, with
-                      jump-to-session (Enter). j/k or arrows move, r
-                      refreshes, q quits. --lru orders by most-recently-seen
-                      (tab-switcher) instead of by urgency.
-                      "htop for Claude sessions."
-ccstatus pop          Open `top` in a new window of the running Ghostty (macOS)
+                      jump-to-session (Enter). j/k or arrows move, s flips
+                      the order (triage/recent), r refreshes, q quits. --lru
+                      starts in most-recently-seen order (tab-switcher)
+                      instead of by urgency. "htop for Claude sessions."
+ccstatus pop [--triage]
+                      Open `top` in a new window of the running Ghostty (macOS)
                       and close it again when `top` quits. Bind it to a global
-                      hotkey for a fleet popup.
+                      hotkey for an alt-tab style session switcher (recency
+                      order; --triage for urgency order).
 ccstatus log          Follow the backend daemon logs live (tmux handlers and
                       the direct-terminal daemon), merged and tagged by
                       source.

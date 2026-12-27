@@ -110,6 +110,7 @@ fn run_inner(lru: bool) -> io::Result<()> {
 }
 
 fn event_loop(terminal: &mut Term, lru: bool) -> io::Result<()> {
+    let mut lru = lru;
     let my_server = tmux::server_id();
     let mut views = collect(lru);
     let mut state = TableState::default();
@@ -133,9 +134,14 @@ fn event_loop(terminal: &mut Term, lru: bool) -> io::Result<()> {
                 KeyCode::Char('j') | KeyCode::Down => move_selection(&mut state, &views, 1),
                 KeyCode::Char('k') | KeyCode::Up => move_selection(&mut state, &views, -1),
                 KeyCode::Char('r') => {
-                    views = collect(lru);
+                    refresh(&mut views, &mut state, lru);
                     last_refresh = Instant::now();
-                    reclamp(&mut state, &views);
+                }
+                KeyCode::Char('s') => {
+                    // Flip triage <-> recent.
+                    lru = !lru;
+                    refresh(&mut views, &mut state, lru);
+                    last_refresh = Instant::now();
                 }
                 KeyCode::Enter => {
                     if let Some(v) = state.selected().and_then(|i| views.get(i))
@@ -150,9 +156,8 @@ fn event_loop(terminal: &mut Term, lru: bool) -> io::Result<()> {
         }
 
         if last_refresh.elapsed() >= REFRESH {
-            views = collect(lru);
+            refresh(&mut views, &mut state, lru);
             last_refresh = Instant::now();
-            reclamp(&mut state, &views);
         }
     }
     Ok(())
@@ -202,9 +207,24 @@ fn move_selection(state: &mut TableState, views: &[SessionView], delta: i64) {
     state.select(Some(next));
 }
 
-/// Keep the selection in range after the row set changes under us.
-fn reclamp(state: &mut TableState, views: &[SessionView]) {
-    state.select(selected_index(state.selected().unwrap_or(0), views.len()));
+/// Re-read the fleet, keeping the selected *session* selected wherever it moved
+/// to, so a re-sort can't put another one under the cursor just before Enter.
+fn refresh(views: &mut Vec<SessionView>, state: &mut TableState, lru: bool) {
+    let next = collect(lru);
+    state.select(reselect(views, state.selected(), &next));
+    *views = next;
+}
+
+/// The row in `next` of the session selected in `prev`, or the same index
+/// (clamped) if that session is gone.
+fn reselect(prev: &[SessionView], selected: Option<usize>, next: &[SessionView]) -> Option<usize> {
+    let want = selected.unwrap_or(0);
+    prev.get(want)
+        .and_then(|p| {
+            next.iter()
+                .position(|v| v.claude_session == p.claude_session)
+        })
+        .or_else(|| selected_index(want, next.len()))
 }
 
 // ---- rendering -----------------------------------------------------------
@@ -240,7 +260,7 @@ fn ui(
     let order = if lru { "recent" } else { "triage" };
     f.render_widget(
         Paragraph::new(Line::styled(
-            format!("j/k or ↑/↓ move · Enter jump · r refresh · q quit · sort: {order}"),
+            format!("j/k or ↑/↓ move · Enter jump · s sort · r refresh · q quit · sort: {order}"),
             dim(),
         )),
         footer,
@@ -355,49 +375,83 @@ fn divider_line(area: Rect) -> Paragraph<'static> {
 }
 
 fn table<'a>(views: &'a [SessionView], my_server: Option<&str>, width: u16) -> Table<'a> {
-    let dir_w = dir_width(width);
-    let rows = views.iter().map(|v| session_row(v, my_server, dir_w));
-    let widths = [
-        // Directory first: it's the most useful "which session is this" cue, so
-        // it leads and gets the slack. The cell is pre-elided to `dir_w` keeping
-        // the tail (last path component), so it never clips the useful end.
+    // The model and note columns take only what this frame's rows need (the
+    // note column disappears when no row has one), so the directory column —
+    // the "which session is this" cue — gets every spare cell.
+    let model_w = views
+        .iter()
+        .map(|v| Span::raw(model_text(v)).width())
+        .max()
+        .unwrap_or(0)
+        // Up to "Opus 4.8 (1M context)"; a longer name is clipped rather than
+        // pushing the other columns off a narrow terminal.
+        .clamp(6, 22) as u16;
+    let note_w = views
+        .iter()
+        .map(|v| Span::raw(note_for(v)).width())
+        .max()
+        .unwrap_or(0) as u16;
+    let dir_w = dir_width(width, model_w, note_w);
+    let rows = views
+        .iter()
+        .map(|v| session_row(v, my_server, dir_w, note_w > 0));
+    let mut widths = vec![
+        // Directory first: pre-elided to `dir_w` keeping the tail (last path
+        // component), so it never clips the useful end.
         Constraint::Length(dir_w as u16),
-        Constraint::Length(9),  // activity ("⚑ waiting" is the widest)
-        Constraint::Length(22), // model (longest is "Opus 4.8 (1M context)")
+        Constraint::Length(9), // activity ("⚑ waiting" is the widest)
+        Constraint::Length(model_w),
         Constraint::Length(8),  // ctx N%
         Constraint::Length(10), // idle <age>
-        Constraint::Length(13), // note (jumpability) — "(not in tmux)" = 13
     ];
+    if note_w > 0 {
+        widths.push(Constraint::Length(note_w)); // jumpability note
+    }
     Table::new(rows, widths)
         .column_spacing(1)
         .highlight_symbol(Span::styled("▶ ", Style::default().fg(C_BLUE)))
 }
 
-/// Columns to the left of the fixed ones, i.e. the directory column's width:
-/// the table width minus the fixed columns, the inter-column spacing, the
-/// selection gutter, and a 1-col margin so the elided path can't spill into the
-/// activity column. Floored so a narrow terminal still shows a usable stub.
-fn dir_width(total: u16) -> usize {
-    const FIXED: u16 = 9 + 22 + 8 + 10 + 13;
-    const SPACING: u16 = 5; // 6 columns at column_spacing(1)
+/// The directory column's width: the table width minus the other columns,
+/// the inter-column spacing, the selection gutter, and a 1-col margin so the
+/// elided path can't spill into the activity column. Floored so a narrow
+/// terminal still shows a usable stub.
+fn dir_width(total: u16, model_w: u16, note_w: u16) -> usize {
     const GUTTER: u16 = 2; // the "▶ " highlight symbol
     const MARGIN: u16 = 1;
+    let columns: u16 = if note_w > 0 { 6 } else { 5 };
+    let fixed = 9 + model_w + 8 + 10 + note_w;
+    let spacing = columns - 1; // column_spacing(1)
     total
-        .saturating_sub(FIXED + SPACING + GUTTER + MARGIN)
+        .saturating_sub(fixed + spacing + GUTTER + MARGIN)
         .max(10) as usize
 }
 
-fn session_row<'a>(v: &'a SessionView, my_server: Option<&str>, dir_w: usize) -> Row<'a> {
-    // A worktree shows its compact `⎇ repo/leaf` label (the parent repo is lost
-    // if we elide the raw `.claude/worktrees/…` path from the head); a normal
-    // checkout keeps its full path, elided from the head to keep the useful tail.
-    let raw = v.cwd.as_deref().unwrap_or("");
-    let dir_text = if crate::util::worktree_of(raw).is_some() {
-        elide_left(&crate::util::dir_label(raw), dir_w)
-    } else {
-        elide_left(raw, dir_w)
-    };
-    let dir = Span::styled(dir_text, Style::default().fg(C_CYAN));
+fn model_text(v: &SessionView) -> &str {
+    v.model.as_deref().unwrap_or("Claude")
+}
+
+/// Why a row can't be jumped to (empty when it can).
+fn note_for(v: &SessionView) -> &'static str {
+    match (&v.address, &v.window) {
+        (Some(_), _) if !v.jumpable => "(no handler)",
+        (Some(_), _) => "",
+        // No tmux pane: jumpable iff we can raise its OS window.
+        (None, Some(_)) => "",
+        (None, None) => "(not in tmux)",
+    }
+}
+
+fn session_row<'a>(
+    v: &'a SessionView,
+    my_server: Option<&str>,
+    dir_w: usize,
+    show_note: bool,
+) -> Row<'a> {
+    let dir = Span::styled(
+        elide_right(&dir_cell(v.cwd.as_deref().unwrap_or("")), dir_w),
+        Style::default().fg(C_CYAN),
+    );
     // Finished while you weren't looking floats up with a flag, the same ⚑ cue
     // as NeedsInput — the word (waiting/idle) says why it's flagged.
     let activity = if v.attention {
@@ -425,10 +479,7 @@ fn session_row<'a>(v: &'a SessionView, my_server: Option<&str>, dir_w: usize) ->
             Activity::Unknown => Span::styled("-", dim()),
         }
     };
-    let model = Span::styled(
-        v.model.as_deref().unwrap_or("Claude"),
-        Style::default().fg(C_WHITE),
-    );
+    let model = Span::styled(model_text(v), Style::default().fg(C_WHITE));
     let ctx = v
         .context_pct
         .map(|p| format!("{p}%"))
@@ -439,15 +490,7 @@ fn session_row<'a>(v: &'a SessionView, my_server: Option<&str>, dir_w: usize) ->
         Some(a) if my_server != Some(a.server_id.as_str()) => "*",
         _ => "",
     };
-    let note = match (&v.address, &v.window) {
-        (Some(_), _) if !v.jumpable => "(no handler)",
-        (Some(_), _) => "",
-        // No tmux pane: jumpable iff we can raise its OS window.
-        (None, Some(_)) => "",
-        (None, None) => "(not in tmux)",
-    };
-
-    Row::new(vec![
+    let mut cells = vec![
         Line::from(dir),
         Line::from(activity),
         Line::from(model),
@@ -456,23 +499,53 @@ fn session_row<'a>(v: &'a SessionView, my_server: Option<&str>, dir_w: usize) ->
             Span::styled("idle ", dim()),
             Span::raw(format!("{age}{here}")),
         ]),
-        Line::styled(note, dim()),
-    ])
+    ];
+    if show_note {
+        cells.push(Line::styled(note_for(v), dim()));
+    }
+    Row::new(cells)
 }
 
-/// Truncate `s` to `width` columns keeping its *right* end — for a path that's
-/// the last component, which identifies a session far better than its shared
-/// prefix — eliding the head with `…`. Char-based, which is fine for paths.
-fn elide_left(s: &str, width: usize) -> String {
+/// The session's name cell: the last path component with a trailing `/` (the
+/// `ls -F` directory marker — the parent path adds nothing you'd choose a
+/// session by), or the compact `⎇ repo/leaf` label for a Claude Code worktree,
+/// where the parent repo *is* the distinguishing part.
+fn dir_cell(cwd: &str) -> String {
+    if cwd.is_empty() {
+        return "-".into();
+    }
+    if crate::util::worktree_of(cwd).is_some() {
+        return crate::util::dir_label(cwd);
+    }
+    let base = crate::util::dir_basename(cwd);
+    if base.is_empty() {
+        "/".into()
+    } else {
+        format!("{base}/")
+    }
+}
+
+/// Truncate `s` to `width` columns keeping its *left* end, eliding the tail
+/// with `…`. Measured in terminal cells, so wide (CJK, emoji) and combining
+/// characters line up. Does not preserve a trailing
+/// `/` marker: a clipped name is visibly clipped either way.
+fn elide_right(s: &str, width: usize) -> String {
     if width == 0 {
         return String::new();
     }
-    let n = s.chars().count();
-    if n <= width {
+    let cells = |s: &str| Span::raw(s).width();
+    if cells(s) <= width {
         return s.to_string();
     }
-    let tail: String = s.chars().skip(n - (width - 1)).collect();
-    format!("…{tail}")
+    let mut used = 0;
+    let head: String = s
+        .chars()
+        .take_while(|c| {
+            used += cells(c.encode_utf8(&mut [0; 4]));
+            used < width
+        })
+        .collect();
+    format!("{head}…")
 }
 
 fn human_age(secs: i64) -> String {
@@ -531,12 +604,27 @@ mod tests {
         }
     }
 
+    #[test]
+    fn selection_follows_the_session_across_a_resort() {
+        let named = |id: &str| {
+            let mut v = view("/x", None, false);
+            v.claude_session = id.into();
+            v
+        };
+        let prev = [named("a"), named("b")];
+        let next = [named("t"), named("a"), named("b")];
+        assert_eq!(reselect(&prev, Some(1), &next), Some(2));
+        // The selected session ended: stay near the same row.
+        assert_eq!(reselect(&prev, Some(1), &[named("a")]), Some(0));
+        assert_eq!(reselect(&prev, Some(1), &[]), None);
+    }
+
     /// Render one frame to ratatui's test backend and read the cells back as
     /// text: confirms the header, the row, and the not-in-tmux note all land,
-    /// and that a long cwd is elided from the *head* (keeping the useful tail)
-    /// rather than clipped from the tail or overrunning the table width.
+    /// and that a worktree shows its `⎇ repo/leaf` label — clipped from the
+    /// tail if the column is narrow — never the raw path.
     #[test]
-    fn renders_header_row_and_elides_cwd_head() {
+    fn renders_header_row_and_worktree_label() {
         use ratatui::backend::TestBackend;
 
         let long = "/Users/tjs/populationgenomics/metamist/.claude/worktrees/some-very-long-branch";
@@ -563,26 +651,80 @@ mod tests {
         assert!(text.contains("▶"), "selection marker missing:\n{text}");
         assert!(text.contains("waiting"), "activity missing:\n{text}");
         assert!(text.contains("(not in tmux)"), "note missing:\n{text}");
-        // The head is elided and the tail (last component) is preserved; the
-        // shared prefix is gone.
-        assert!(text.contains('…'), "cwd not elided:\n{text}");
-        assert!(text.contains("branch"), "cwd tail missing:\n{text}");
+        // Worktree label, head kept, tail elided (the column is 11 cells here).
         assert!(
-            !text.contains("Users"),
-            "cwd prefix should be elided:\n{text}"
+            text.contains("⎇ metamist"),
+            "worktree label missing:\n{text}"
         );
+        assert!(text.contains('…'), "label not elided:\n{text}");
+        assert!(!text.contains("Users"), "raw path should not show:\n{text}");
         // No physical line exceeds the 80-col terminal.
         for l in &lines {
             assert!(l.chars().count() <= 80, "line over width: {l:?}");
         }
     }
 
+    /// With no jumpability note and a short model name, the directory column
+    /// absorbs the slack: at 80 cols it gets 37 cells, so a 33-char path shows
+    /// in full where the fixed layout left it 10 cells.
     #[test]
-    fn elide_left_keeps_the_tail() {
-        assert_eq!(elide_left("/a/b/short", 20), "/a/b/short");
-        assert_eq!(elide_left("/very/long/path/to/proj", 10), "…h/to/proj");
-        assert_eq!(elide_left("anything", 0), "");
-        // The result never exceeds the requested width.
-        assert!(elide_left("/very/long/path/to/proj", 10).chars().count() <= 10);
+    fn directory_column_takes_the_slack() {
+        use ratatui::backend::TestBackend;
+
+        let path = "/Users/tjs/repo/long-project-name"; // 33 chars
+        let mut v = view(
+            path,
+            Some(crate::fleet::PaneAddr {
+                server_id: "srv".into(),
+                pane_id: "%1".into(),
+            }),
+            true,
+        );
+        v.model = Some("Fable 5.1".into());
+        let views = vec![v];
+        let mut term = Terminal::new(TestBackend::new(80, 4)).unwrap();
+        let mut state = TableState::default();
+        term.draw(|f| ui(f, &views, &mut state, Some("srv"), false))
+            .unwrap();
+        let buf = term.backend().buffer();
+        let row: String = (0..buf.area.width)
+            .map(|x| buf[(x, 2)].symbol().to_string())
+            .collect();
+        // Only the last component, marked as a directory; the parent path is
+        // noise when picking a session.
+        assert!(
+            row.starts_with("long-project-name/ "),
+            "name cell wrong:\n{row}"
+        );
+        assert!(
+            !row.contains("Users"),
+            "parent path should not show:\n{row}"
+        );
+        assert_eq!(dir_width(80, 9, 0), 80 - (9 + 9 + 8 + 10) - 4 - 2 - 1);
+        assert_eq!(dir_width(80, 22, 13), 10); // the old fixed layout
+    }
+
+    #[test]
+    fn dir_cell_marks_dirs_and_keeps_worktree_label() {
+        assert_eq!(dir_cell("/Users/tjs/repo/hgvs-rs"), "hgvs-rs/");
+        assert_eq!(dir_cell("/Users/tjs/repo/hgvs-rs/"), "hgvs-rs/");
+        assert_eq!(
+            dir_cell("/Users/tjs/repo/themis/.claude/worktrees/logo"),
+            "⎇ themis/logo"
+        );
+        assert_eq!(dir_cell(""), "-");
+        assert_eq!(dir_cell("/"), "/");
+    }
+
+    #[test]
+    fn elide_right_keeps_the_head() {
+        assert_eq!(elide_right("short/", 20), "short/");
+        assert_eq!(elide_right("a-long-project-name/", 10), "a-long-pr…");
+        assert_eq!(elide_right("anything", 0), "");
+        // Wide characters take two cells; combining marks take none.
+        assert_eq!(elide_right("日本語/", 7), "日本語/");
+        assert_eq!(elide_right("日本語/", 6), "日本…");
+        assert_eq!(elide_right("cafe\u{301}/", 5), "cafe\u{301}/");
+        assert!(elide_right("a-long-project-name/", 10).chars().count() <= 10);
     }
 }
