@@ -144,6 +144,7 @@ pub fn app_running(exe_fragment: &str) -> bool {
 
 /// Pure half of [`app_running`]: a non-zombie process whose command line
 /// contains `exe_fragment`.
+#[cfg(any(target_os = "macos", test))]
 pub fn any_running(procs: &[ProcInfo], exe_fragment: &str) -> bool {
     procs
         .iter()
