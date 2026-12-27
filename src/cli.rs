@@ -98,15 +98,18 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> ParseOutcome {
             "--tmux-reset" => return ParseOutcome::TmuxReset,
             "--surface-daemon" => return ParseOutcome::SurfaceDaemon,
             "top" => {
-                // `top` is terminal; scan the rest for its flags.
-                let lru = iter.any(|a| a == "--lru");
-                return ParseOutcome::Top { lru };
+                return match parse_order("top", iter, false) {
+                    Ok(lru) => ParseOutcome::Top { lru },
+                    Err(outcome) => outcome,
+                };
             }
             "pop" => {
                 // A hotkey popup is a tab switcher, so it orders by recency unless
-                // asked for the triage order (`--lru` is accepted as the default).
-                let lru = !iter.any(|a| a == "--triage");
-                return ParseOutcome::Pop { lru };
+                // asked for the triage order.
+                return match parse_order("pop", iter, true) {
+                    Ok(lru) => ParseOutcome::Pop { lru },
+                    Err(outcome) => outcome,
+                };
             }
             "--pop-close" => {
                 return match (iter.next(), iter.next().and_then(|p| p.parse().ok())) {
@@ -140,6 +143,29 @@ pub fn parse_args<I: IntoIterator<Item = String>>(args: I) -> ParseOutcome {
         }
     }
     ParseOutcome::Run(cfg)
+}
+
+/// The flags `top` and `pop` share: `--lru` / `--triage` pick the order (the
+/// last one wins). `Err` is the outcome to return instead of running.
+fn parse_order(
+    cmd: &str,
+    args: impl Iterator<Item = String>,
+    default_lru: bool,
+) -> Result<bool, ParseOutcome> {
+    let mut lru = default_lru;
+    for arg in args {
+        match arg.as_str() {
+            "--lru" => lru = true,
+            "--triage" => lru = false,
+            "-h" | "--help" => return Err(ParseOutcome::Help),
+            other => {
+                return Err(ParseOutcome::Error(format!(
+                    "unknown argument for {cmd}: {other}"
+                )));
+            }
+        }
+    }
+    Ok(lru)
 }
 
 pub const HELP: &str = "\
@@ -192,3 +218,25 @@ Environment:
 
 CLI flags take precedence over environment variables.
 ";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn top_and_pop_parse_order_flags_strictly() {
+        let parse = |s: &str| parse_args(s.split(' ').map(String::from));
+        assert!(matches!(parse("top"), ParseOutcome::Top { lru: false }));
+        assert!(matches!(
+            parse("top --lru"),
+            ParseOutcome::Top { lru: true }
+        ));
+        assert!(matches!(parse("pop"), ParseOutcome::Pop { lru: true }));
+        assert!(matches!(
+            parse("pop --triage"),
+            ParseOutcome::Pop { lru: false }
+        ));
+        assert!(matches!(parse("pop --help"), ParseOutcome::Help));
+        assert!(matches!(parse("pop --nope"), ParseOutcome::Error(_)));
+    }
+}
