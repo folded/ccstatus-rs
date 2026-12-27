@@ -16,6 +16,7 @@ mod install;
 mod ipc;
 mod logview;
 mod oauth;
+mod pop;
 mod render;
 mod render_tmux;
 mod server_dir;
@@ -58,6 +59,8 @@ fn main() -> ExitCode {
         }
         ParseOutcome::SurfaceDaemon => return surface::run(),
         ParseOutcome::Top { lru } => return top::run(lru),
+        ParseOutcome::Pop { lru } => return pop::run(lru),
+        ParseOutcome::PopClose { token, pid } => return pop::close(&token, pid),
         ParseOutcome::Log => return logview::run(),
         ParseOutcome::Install => {
             return match install::run() {
