@@ -7,6 +7,7 @@
 //! pane/<server_id>/<TMUX_PANE>.json    written by registrar mode
 //! session/<session_id>.json            written by hook mode
 //! direct-view                          beacon from the direct-terminal daemon
+//! pop/<token>                          Ghostty window id, `pop` to its closer
 //! ```
 //!
 //! `<server_id>` is an 8-char hash of the tmux socket path so pane ids
@@ -14,7 +15,7 @@
 //! collide. Session ids are UUIDs and globally unique, so they don't
 //! need additional scoping.
 //!
-//! Both files are JSON objects written atomically via
+//! The pane and session files are JSON objects written atomically via
 //! [`crate::cache::write_atomic`]. Reads tolerate missing/corrupt files by
 //! returning `None`.
 

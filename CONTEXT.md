@@ -20,6 +20,11 @@ nouns below are specific to ccstatus.
   **all** live Claude sessions (not one tmux session): reads the **fleet**,
   renders a table, and **jumps** to a selected session. Pull-based — it needs
   no focus events, just the on-disk **state**.
+- **pop** — `ccstatus pop` (`pop.rs`). Opens **top** in a transient window of
+  the running Ghostty, for a global hotkey. Records the window's id under a
+  one-off token that **top** receives in `CCSTATUS_POP`.
+- **pop closer** — `ccstatus --pop-close <token> <pid>` (`pop.rs`). Spawned
+  detached by a popped **top**; waits for it to exit, then closes the window.
 
 ## Concepts
 
@@ -57,7 +62,8 @@ nouns below are specific to ccstatus.
   Surfaced as the `done` flag in the window name and floated under `NeedsInput`
   in **top**. Pure `fleet::attention`; field on `SessionView`.
 - **state** — the on-disk data contract under `/tmp/ccstatus-<uid>/`:
-  `pane/<server>/<pane>.json` (registrar, tmux-only) and `session/<id>.json`.
+  `pane/<server>/<pane>.json` (registrar, tmux-only), `session/<id>.json`, and
+  the short-lived `pop/<token>` (**pop** → **pop closer** window id).
   The session file carries **presence** (model, cwd, context %, `claude_pid`,
   and the terminal identity `term_program`/`iterm_session_id` for a non-tmux
   **window** jump) written by the registrar on *every* render — including
