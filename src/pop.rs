@@ -56,17 +56,20 @@ fn is_safe(s: &str) -> bool {
 }
 
 /// Quote `s` as an AppleScript string literal body (caller adds the quotes).
+#[cfg(any(target_os = "macos", test))]
 fn applescript_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 /// Single-quote `s` for `sh`/`bash -c` (Ghostty runs scripted commands through
 /// `bash -c "exec -l …"`).
+#[cfg(any(target_os = "macos", test))]
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
 /// The shell command line `pop` asks Ghostty to run.
+#[cfg(any(target_os = "macos", test))]
 fn top_command(exe: &str, lru: bool) -> String {
     let mut cmd = format!("{} top", shell_quote(exe));
     if lru {
