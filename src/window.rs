@@ -145,7 +145,7 @@ fn iterm_session_guid(iterm_session_id: &str) -> Option<String> {
 }
 
 #[cfg(target_os = "macos")]
-pub use macos::{focus, focus_tty};
+pub use macos::{focus, focus_tty, ghostty_terminals};
 
 #[cfg(target_os = "linux")]
 pub use linux::focus;
@@ -344,9 +344,10 @@ return "0""#
         false
     }
 
-    /// Every Ghostty terminal as `(id, name)`, for capturing titles before the
-    /// handshake.
-    fn ghostty_terminals() -> Vec<(String, String)> {
+    /// Every Ghostty terminal as `(id, name)`. The `id` is a stable,
+    /// title-independent scripting handle; `name` is the current tab title, used
+    /// to spot a handshake's sentinel and to restore the title it replaced.
+    pub fn ghostty_terminals() -> Vec<(String, String)> {
         if !crate::util::app_running(crate::util::GHOSTTY_EXE) {
             return Vec::new();
         }
