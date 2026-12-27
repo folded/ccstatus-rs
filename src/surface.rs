@@ -674,10 +674,24 @@ impl Emulator {
         }
     }
 
+    /// The app's bundle executable, for the "is it running?" gate.
+    fn exe_fragment(self) -> &'static str {
+        match self {
+            Self::Ghostty => util::GHOSTTY_EXE,
+            Self::ITerm2 => util::ITERM2_EXE,
+            Self::TerminalApp => util::TERMINAL_APP_EXE,
+        }
+    }
+
     /// The focus key for the tab the user is looking at, or `None` when this
     /// emulator isn't frontmost or the scripting call fails (no Automation grant
     /// / no window). Needs the one-time Automation permission.
     fn focused_surface(self) -> Option<FocusKey> {
+        // `frontmost_emulator` ran before this tick's slow work, so the app may
+        // have quit since; scripting it now would relaunch it.
+        if !util::app_running(self.exe_fragment()) {
+            return None;
+        }
         match self {
             Self::Ghostty => run_osascript_line(
                 r#"tell application "Ghostty"
